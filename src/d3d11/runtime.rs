@@ -20,30 +20,6 @@ use windows::Win32::{
     },
 };
 
-
-/// egui 0.31 没有 `Context::run_ui`（0.37 才有）；这里用 `Context::run` + 手动构造
-/// 覆盖全屏的 root Ui 来等价替代，调用方拿到的 `&mut Ui` 与 0.37 一致。
-fn run_ui_031(
-    ctx: &egui::Context,
-    input: egui::RawInput,
-    mut run_ui: impl FnMut(&mut egui::Ui),
-) -> egui::FullOutput {
-    let screen_rect = input.screen_rect.unwrap_or_else(|| egui::Rect::from_min_size(
-        egui::Pos2::ZERO,
-        egui::Vec2::new(512.0, 210.0),
-    ));
-    ctx.run(input, |ctx| {
-        let mut ui = egui::Ui::new(
-            ctx.clone(),
-            egui::Id::new(("daozai", "root-ui")),
-            egui::UiBuilder::new()
-                .layer_id(egui::LayerId::background())
-                .max_rect(screen_rect),
-        );
-        run_ui(&mut ui);
-    })
-}
-
 pub const MAX_CTL: usize = 13;
 
 /// 玻璃层 uniform，布局必须与 shaders/glass.hlsl 的 `cbuffer U` 完全一致（11 x float4）。
@@ -221,24 +197,20 @@ fn read_back_rt_rgba(
 /// 真正的像素读回与事件注入必须由集成层完成，否则这些功能全是死数据。
 fn drain_actions(
     egui_winit: &mut egui_winit::State,
-    actions: &mut egui::ahash::HashSet<egui_winit::ActionRequested>,
+    actions: &mut Vec<egui_winit::ActionRequested>,
     device: &ID3D11Device,
     ctx: &ID3D11DeviceContext,
     rt: Option<&ID3D11RenderTargetView>,
     _viewport_id: egui::ViewportId,
 ) {
     if actions.is_empty() { return; }
-    for action in actions.drain() {
+    for action in actions.drain(..) {
         match action {
-            egui_winit::ActionRequested::Screenshot(user_data) => {
+            egui_winit::ActionRequested::Screenshot(callback) => {
                 // screenshot 必须在 Present 之前读回（FLIP_DISCARD 交换链 Present 后后缓冲内容失效）。
-                // egui 0.31 用 Event::Screenshot 回灌（0.37 改成一次性 ScreenshotCallback）。
+                // egui 0.37 用一次性 ScreenshotCallback 取代了 Event::Screenshot。
                 if let Some(image) = rt.and_then(|rt| read_back_rt_rgba(device, ctx, rt)) {
-                    egui_winit.egui_input_mut().events.push(egui::Event::Screenshot {
-                        viewport_id: _viewport_id,
-                        user_data,
-                        image: std::sync::Arc::new(image),
-                    });
+                    callback.complete(std::sync::Arc::new(image));
                 }
             }
             egui_winit::ActionRequested::Cut => {
@@ -255,6 +227,8 @@ fn drain_actions(
                     }
                 }
             }
+            // 自定义事件循环本来就会在 hidden 窗口上继续跑 UI；无需额外动作。
+            egui_winit::ActionRequested::PaintWhileHidden => {}
         }
     }
 }
@@ -343,7 +317,7 @@ pub struct D3d11Runtime {
     pub repaint_delay: std::time::Duration,
     /// 主窗口 viewport 信息（窗口命令处理用）
     viewport_info: egui::ViewportInfo,
-    actions: egui::ahash::HashSet<egui_winit::ActionRequested>,
+    actions: Vec<egui_winit::ActionRequested>,
 }
 
 impl D3d11Runtime {
@@ -414,7 +388,7 @@ impl D3d11Runtime {
             egui_ctx, egui_renderer, egui_winit: Some(egui_winit),
             frames: 0, last_report: std::time::Instant::now(), fps: 0.0,
             repaint_delay: std::time::Duration::ZERO,
-            viewport_info: egui::ViewportInfo::default(), actions: Default::default(),
+            viewport_info: egui::ViewportInfo::default(), actions: Vec::new(),
         })
     }
 
@@ -806,7 +780,7 @@ impl D3d11Runtime {
         egui_winit::update_viewport_info(&mut self.viewport_info, &self.egui_ctx, window, false);
         // egui pass（ctx 先克隆，避免闭包内同时借用 self 与移动 run_ui）
         let ctx = self.egui_ctx.clone();
-        let egui_output = run_ui_031(&ctx, input, |ui| run_ui(&ctx, ui));
+        let egui_output = ctx.run_ui(input, |ui| run_ui(&ctx, ui));
         // run_ui 之后统一刷新本帧快照：先岛体/形状/染色（收起动画时逐帧变的 body、
         // 肩部），再控件透镜。两者在 render 之前填都会读到上一帧，表现分别是玻璃边缘
         // 扫过常驻图标、以及宠物与时间之间残留一条透镜白边。
@@ -951,7 +925,7 @@ pub struct PlainWindow {
     renderer: Rc<RefCell<Renderer>>,
     pub transparent: bool,
     pub viewport_info: egui::ViewportInfo,
-    pub actions: egui::ahash::HashSet<egui_winit::ActionRequested>,
+    pub actions: Vec<egui_winit::ActionRequested>,
 }
 
 impl PlainWindow {
@@ -983,7 +957,7 @@ impl PlainWindow {
         let mut rt = None;
         unsafe { device.CreateRenderTargetView(&tex, None, Some(&mut rt))? };
         let egui_winit = egui_winit::State::new(egui_ctx.clone(), egui_ctx.viewport_id(), window, None, None, None);
-        Ok(Self { device, ctx, swap, rt, egui_winit, renderer, transparent, viewport_info: egui::ViewportInfo::default(), actions: Default::default() })
+        Ok(Self { device, ctx, swap, rt, egui_winit, renderer, transparent, viewport_info: egui::ViewportInfo::default(), actions: Vec::new() })
     }
 
     pub fn resize(&mut self, w: u32, h: u32) {
@@ -1037,7 +1011,7 @@ impl PlainWindow {
         // 子 viewport 的输入必须带自己的 viewport_id，否则 egui 当成 ROOT。
         input.viewport_id = viewport_id;
         egui_winit::update_viewport_info(&mut self.viewport_info, egui_ctx, window, false);
-        let output = run_ui_031(egui_ctx, input, run_ui);
+        let output = egui_ctx.run_ui(input, |ui| run_ui(ui));
         let (ro, po, viewports) = super::renderer::split_output(output);
         if let Some(vo) = viewports.get(&viewport_id) {
             egui_winit::process_viewport_commands(egui_ctx, &mut self.viewport_info,

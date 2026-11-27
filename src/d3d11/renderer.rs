@@ -85,7 +85,7 @@ pub fn split_output(
 ) -> (
     RendererOutput,
     egui::PlatformOutput,
-    egui::ViewportIdMap<egui::ViewportOutput>,
+    egui::OrderedViewportIdMap<egui::ViewportOutput>,
 ) {
     (
         RendererOutput {
@@ -113,6 +113,7 @@ struct MeshData {
 }
 
 enum DrawOp {
+    Clear(MeshData),
     Mesh(MeshData),
 }
 
@@ -331,12 +332,69 @@ impl Renderer {
                         log::warn!("paint callbacks are not yet supported.");
                         None
                     },
+                    Primitive::Clear(rect) => {
+                        let rect = rect.intersect(clip_rect);
+                        if rect.min.x >= rect.max.x || rect.min.y >= rect.max.y {
+                            return None;
+                        }
+                        let corners = [
+                            rect.min,
+                            Pos2::new(rect.max.x, rect.min.y),
+                            rect.max,
+                            Pos2::new(rect.min.x, rect.max.y),
+                        ];
+                        let vtx = corners
+                            .into_iter()
+                            .map(|p| {
+                                let (x, y) = ndc(p);
+                                VertexData {
+                                    pos: Pos2::new(x, y),
+                                    uv: Pos2::new(0.0, 0.0),
+                                    color: [0.0; 4],
+                                }
+                            })
+                            .collect();
+                        Some(DrawOp::Clear(MeshData {
+                            vtx,
+                            idx: vec![0, 1, 2, 0, 2, 3],
+                            tex: egui::TextureId::default(),
+                            clip_rect: rect
+                                * egui_output.pixels_per_point
+                                * zoom_factor,
+                        }))
+                    },
                 },
             )
             .collect();
 
+        let mut clear_blend = false;
         for op in draw_ops {
-            let DrawOp::Mesh(mesh) = op;
+            match &op {
+                DrawOp::Clear(_) if !clear_blend => {
+                    unsafe {
+                        device_context.OMSetBlendState(
+                            &self.clear_blend_state,
+                            Some(&[0.; 4]),
+                            u32::MAX,
+                        );
+                    }
+                    clear_blend = true;
+                },
+                DrawOp::Mesh(_) if clear_blend => {
+                    unsafe {
+                        device_context.OMSetBlendState(
+                            &self.blend_state,
+                            Some(&[0.; 4]),
+                            u32::MAX,
+                        );
+                    }
+                    clear_blend = false;
+                },
+                _ => {}
+            }
+            let mesh = match op {
+                DrawOp::Clear(mesh) | DrawOp::Mesh(mesh) => mesh,
+            };
             Self::draw_mesh(
                 &self.device,
                 device_context,
@@ -344,6 +402,15 @@ impl Renderer {
                 &mut self.sampler_cache,
                 mesh,
             )?;
+        }
+        if clear_blend {
+            unsafe {
+                device_context.OMSetBlendState(
+                    &self.blend_state,
+                    Some(&[0.; 4]),
+                    u32::MAX,
+                );
+            }
         }
         Ok(())
     }

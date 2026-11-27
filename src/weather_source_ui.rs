@@ -16,13 +16,13 @@ pub(crate) fn provider_option(ui:&mut egui::Ui,provider:Provider,selected:bool,w
     let base=color(ctx,Color32::from_rgb(37,37,41),Color32::WHITE);
     let fill=if selected{crate::paint::mix(base,accent,0.10)}else if response.hovered(){color(ctx,Color32::from_rgb(45,45,50),Color32::from_rgb(246,248,252))}else{base};
     let border=if selected||response.has_focus(){accent}else{color(ctx,Color32::from_rgb(65,65,71),Color32::from_rgb(221,226,234))};
-    painter.rect(rect,9.0,fill,egui::Stroke::new(if selected{1.3}else{1.0},border),egui::StrokeKind::Inside);
+    painter.rect(rect,9.0,fill,egui::Stroke::new(if selected{1.3}else{1.0_f32},border),egui::StrokeKind::Inside);
     let overseas=provider==Provider::OpenMeteo;
     let title=if overseas{"Open-Meteo"}else{"和风天气"};
     let ink=if overseas{accent}else{color(ctx,Color32::from_rgb(111,209,177),Color32::from_rgb(29,139,105))};
     let icon=egui::Rect::from_min_size(rect.min+egui::vec2(10.0,10.0),egui::vec2(24.0,24.0));
     painter.rect_filled(icon,6.0,crate::paint::mix(fill,ink,0.15));
-    let center=icon.center();let stroke=egui::Stroke::new(1.2,ink);
+    let center=icon.center();let stroke=egui::Stroke::new(1.2_f32,ink);
     if overseas {
         painter.circle_stroke(center,7.0,stroke);
         painter.line_segment([center+egui::vec2(-7.0,0.0),center+egui::vec2(7.0,0.0)],stroke);
@@ -47,7 +47,7 @@ pub(crate) fn provider_option(ui:&mut egui::Ui,provider:Provider,selected:bool,w
         let pill=egui::Rect::from_min_size(egui::pos2(x,rect.top()+40.0),galley.size()+egui::vec2(10.0,6.0));
         painter.rect_filled(pill,4.0,crate::paint::mix(fill,ink,if fee{0.10}else{0.06}));painter.galley(pill.min+egui::vec2(5.0,3.0),galley,ink);x=pill.right()+5.0;
     }
-    response.widget_info(||egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel,ui.is_enabled(),selected,title));
+    response.widget_info(||egui::WidgetInfo::selected(egui::Role::Button,ui.is_enabled(),selected,title));
     response.on_hover_text(if overseas{"海外源，默认免费使用，无需 Key。"}else{"和风天气：国内源·精准。自备 API Host 与 Key；有免费额度，超额可能收费。"})
 }
 
@@ -68,7 +68,7 @@ pub(crate) struct State {
     tested:Option<Client>,
     testing:Option<Receiver<Result<Client,Error>>>,
     test_error:Option<Error>,
-    focus_city:bool,
+    pub(crate) focus_city:bool,
     draft_gate:Option<Arc<AtomicBool>>,
     search:Option<Receiver<Result<qweather::Search,Error>>>,
     geo_credits:Vec<String>,
@@ -161,7 +161,7 @@ impl State {
         else{return;};
         let ink=if self.test_error.is_some(){color(ui.ctx(),Color32::from_rgb(255,155,155),Color32::from_rgb(174,46,46))}else if self.testing.is_some(){color(ui.ctx(),Color32::from_rgb(139,188,255),Color32::from_rgb(36,100,181))}else{color(ui.ctx(),Color32::from_rgb(123,225,169),Color32::from_rgb(25,120,76))};
         ui.add_space(7.0);
-        egui::Frame::new().fill(color(ui.ctx(),dark,light)).stroke(egui::Stroke::new(1.0,ink.gamma_multiply(0.35))).corner_radius(8.0).inner_margin(10).show(ui,|ui|{
+        egui::Frame::new().fill(color(ui.ctx(),dark,light)).stroke(egui::Stroke::new(1.0_f32,ink.gamma_multiply(0.35))).corner_radius(8.0).inner_margin(10).show(ui,|ui|{
             ui.set_min_width(ui.available_width());ui.label(RichText::new(title).size(13.5).strong().color(ink));ui.add(egui::Label::new(RichText::new(detail).size(11.5)).wrap());
         });
     }
@@ -308,12 +308,12 @@ impl App {
     }
 
     fn qweather_city_picker(&mut self,ui:&mut egui::Ui){
-        let popup=egui::Id::new("qweather-city-options");
-        let input_id=egui::Id::new("qweather-city-input");
-        let keys=if ui.is_enabled()&&ui.memory(|m|m.has_focus(input_id)||m.is_popup_open(popup)){
+        let popup=egui::Id::unique("qweather-city-options");
+        let input_id=egui::Id::unique("qweather-city-input");
+    let keys=if ui.is_enabled()&&(ui.memory(|m|m.has_focus(input_id))||egui::Popup::is_id_open(ui.ctx(),popup)){
             ui.input_mut(|i|(i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowDown),i.consume_key(egui::Modifiers::NONE,egui::Key::ArrowUp),i.consume_key(egui::Modifiers::NONE,egui::Key::Enter)))
         }else{(false,false,false)};
-        let now=ui.ctx().input(|i|i.time);let mut selected=None;
+        let now=ui.ctx().input(|i|i.time);let mut selected=None;let mut open_cmd:Option<egui::SetOpenCommand>=None;
         let before=self.weather_source.province.clone();
         let response=ui.horizontal(|ui|{
             egui::ComboBox::from_id_salt("qweather-province").width(108.0).height(230.0)
@@ -326,28 +326,36 @@ impl App {
             let input=ui.add_sized([(ui.available_width()-38.0).max(90.0),32.0],egui::TextEdit::singleline(&mut self.weather_source.query)
                 .id(input_id).hint_text("输入城市、县或区名称").margin(egui::vec2(9.0,7.0)));
             let arrow=ui.add_sized([30.0,32.0],egui::Button::new("").corner_radius(7.0)).on_hover_text("展开城市候选");
-            let center=arrow.rect.center();ui.painter().add(egui::Shape::line(vec![center+egui::vec2(-4.0,-2.0),center+egui::vec2(0.0,2.0),center+egui::vec2(4.0,-2.0)],egui::Stroke::new(1.5,ui.visuals().text_color())));
+            let center=arrow.rect.center();ui.painter().add(egui::Shape::line(vec![center+egui::vec2(-4.0,-2.0),center+egui::vec2(0.0,2.0),center+egui::vec2(4.0,-2.0)],egui::Stroke::new(1.5_f32,ui.visuals().text_color())));
             if ui.is_enabled(){
                 if self.weather_source.focus_city {input.request_focus();self.weather_source.focus_city=false;}
-                if input.changed()||input.clicked()||before!=self.weather_source.province {ui.memory_mut(|m|m.open_popup(popup));}
-                if arrow.clicked(){ui.memory_mut(|m|m.toggle_popup(popup));}
-                if input.has_focus()||ui.memory(|m|m.is_popup_open(popup)){
+                if input.changed()||input.clicked()||before!=self.weather_source.province {open_cmd=Some(egui::SetOpenCommand::Bool(true));}
+                if arrow.clicked(){open_cmd=Some(egui::SetOpenCommand::Toggle);}
+                if input.has_focus()||egui::Popup::is_id_open(ui.ctx(),popup){
+                    // egui 0.35 的 Popup 不再替调用方处理上下键/回车选中，必须自己做。
                     if keys.0 {
-                        if ui.memory(|m|m.is_popup_open(popup)){self.weather_source.highlighted=(self.weather_source.highlighted+1).min(self.weather_source.results.len().saturating_sub(1));}
-                        ui.memory_mut(|m|m.open_popup(popup));
+                        if !self.weather_source.results.is_empty() {
+                            self.weather_source.highlighted=(self.weather_source.highlighted+1).min(self.weather_source.results.len()-1);
+                        }
+                        open_cmd=Some(egui::SetOpenCommand::Bool(true));
                     }
                     if keys.1{self.weather_source.highlighted=self.weather_source.highlighted.saturating_sub(1);}
+                    if keys.2 && !self.weather_source.results.is_empty() {
+                        let chosen=self.weather_source.results[self.weather_source.highlighted].clone();
+                        self.weather_source.choose_city(chosen);
+                        open_cmd=Some(egui::SetOpenCommand::Bool(false));
+                    }
                 }
             }
             input.union(arrow)
         }).inner;
         if ui.is_enabled(){
-            if !ui.ctx().viewport(|viewport|viewport.ime_composing) && self.weather_source.search_due(now){self.weather_source.search();}
+            if !ui.ctx().input(|i|i.events.iter().any(|e|matches!(e,egui::Event::Ime(egui::ImeEvent::Enabled|egui::ImeEvent::Preedit{..})))) && self.weather_source.search_due(now){self.weather_source.search();}
             let term_ready=!self.weather_source.query.trim().is_empty()&&(!self.weather_source.query.is_ascii()||self.weather_source.query.trim().len()>=2);
             if term_ready&&(!self.weather_source.search_sent||self.weather_source.search.is_some()){ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));}
-            if keys.2 {if let Some(location)=self.weather_source.results.get(self.weather_source.highlighted){selected=Some(location.clone());}else{self.weather_source.search();ui.memory_mut(|m|m.open_popup(popup));}}
+                        open_cmd=Some(egui::SetOpenCommand::Bool(true));
         }
-        egui::popup::popup_below_widget(ui,popup,&response,egui::popup::PopupCloseBehavior::CloseOnClickOutside,|ui|{
+        egui::Popup::from_response(&response).id(popup).open_memory(open_cmd).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui|{
             ui.spacing_mut().item_spacing.y=2.0;
             if self.weather_source.query.trim().is_empty(){settings_hint(ui,"输入名称或拼音，自动匹配城市、县和区。");}
             else if self.weather_source.query.is_ascii()&&self.weather_source.query.trim().len()<2 {settings_hint(ui,"继续输入至少两个字母。");}
@@ -361,14 +369,14 @@ impl App {
                     for (index,location) in results.iter().enumerate(){
                         let chosen=self.weather_source.city_choice.as_ref()==Some(location);
                         let row=crate::weather_ui::city_option(ui,&location.position,chosen,self.weather_source.config.saved.contains(location));
-                        if index==self.weather_source.highlighted {ui.painter().rect_stroke(row.rect.shrink(1.0),7.0,egui::Stroke::new(1.0,ui.visuals().selection.stroke.color),egui::StrokeKind::Inside);if keys.0||keys.1{row.scroll_to_me(None);}}
+                        if index==self.weather_source.highlighted {ui.painter().rect_stroke(row.rect.shrink(1.0),7.0,egui::Stroke::new(1.0_f32,ui.visuals().selection.stroke.color),egui::StrokeKind::Inside);if keys.0||keys.1{row.scroll_to_me(None);}}
                         if row.clicked(){selected=Some(location.clone());}
                     }
                 });
             }
             for credit in &self.weather_source.geo_credits {settings_hint(ui,credit);}
         });
-        if let Some(location)=selected {self.weather_source.choose_city(location);ui.memory_mut(|m|m.close_popup());}
+        if let Some(location)=selected {self.weather_source.choose_city(location);egui::Popup::close_id(ui.ctx(),popup);}
     }
 
     pub(crate) fn qweather_city_settings(&mut self,ui:&mut egui::Ui){
@@ -443,10 +451,11 @@ impl App {
         ctx.show_viewport_immediate(id,egui::ViewportBuilder::default().with_title("和风天气配置教程 · 岛仔")
             .with_icon(crate::theme::app_icon()).with_inner_size([820.0,680.0]).with_min_inner_size([520.0,420.0]),|ctx,_|{
             if ctx.input(|i|i.viewport().close_requested()){self.weather_source.tutorial_open=false;}
-            let original=ctx.style();let mut style=(*original).clone();
+            let original=ctx.style_of(egui::Theme::Dark);let mut style=(*original).clone();
             style.visuals=if self.settings.settings_theme.dark(crate::settings_theme::system_dark(ctx)){egui::Visuals::dark()}else{egui::Visuals::light()};
             ctx.set_style(style);
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(ctx.style().visuals.panel_fill).inner_margin(16)).show(ctx,|ui|{
+            let panel_fill=ctx.style_of(egui::Theme::Dark).visuals.panel_fill;
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(panel_fill).inner_margin(16)).show(ctx,|ui|{
                 ui.horizontal_wrapped(|ui|{
                     ui.label(RichText::new("配置教程 · 步骤 01–10").strong());
                     egui::ComboBox::from_id_salt("weather-tutorial-zoom").width(100.0)
@@ -467,7 +476,7 @@ impl App {
                         for y in (0..height).step_by(1024){
                             let tile=image::imageops::crop_imm(&image,0,y,image.width(),1024.min(height-y)).to_image();
                             let pixels=egui::ColorImage::from_rgba_unmultiplied([tile.width()as usize,tile.height()as usize],tile.as_raw());
-                            self.weather_source.tutorial_textures.push(ctx.load_texture(format!("weather-tutorial-{index}-{y}"),pixels,egui::TextureOptions::LINEAR));
+                            self.weather_source.tutorial_textures.push(ui.ctx().load_texture(format!("weather-tutorial-{index}-{y}"),pixels,egui::TextureOptions::LINEAR));
                         }
                     }
                 }
@@ -482,8 +491,8 @@ impl App {
                             ui.label("当前生效变为「和风天气」后，切换完成。配置可收起；城市选择与应用按钮保持可用。");
                             ui.add_space(10.0);
                         }
-                        let height=width*texture.size()[1]as f32/texture.size()[0]as f32;
-                        ui.add(egui::Image::new((texture.id(),texture.size_vec2())).fit_to_exact_size(egui::vec2(width,height)));
+                        let height=width*texture.resolution()[1]as f32/texture.resolution()[0]as f32;
+                        ui.add(egui::Image::new((texture.id(),texture.resolution_vec2())).fit_to_exact_size(egui::vec2(width,height)));
                     }
                 });
             });

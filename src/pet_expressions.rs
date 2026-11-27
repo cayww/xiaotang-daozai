@@ -129,7 +129,7 @@ impl Expressions {
                 .expect("已校验的表情序列图").into_rgba8();
             let mut image=egui::ColorImage::from_rgba_unmultiplied([decoded.width() as usize,decoded.height() as usize],decoded.as_raw());
             drop(decoded);
-            if let Some(palette)=palette {for pixel in &mut image.pixels {if pixel.a()>0 {*pixel=crate::skin_paint::map_color(*pixel,&palette);}}}
+            if let Some(palette)=palette {for pixel in image.pixels_mut() {if pixel.a()>0 {*pixel=crate::skin_paint::map_color(*pixel,&palette);}}}
             if let Some((previous,previous_palette,texture))=&mut self.sheet {*previous=expression;*previous_palette=palette;texture.set(image,egui::TextureOptions::LINEAR);}
             else {
                 let texture=c.ui.ctx().load_texture("daozai-expressions",image,egui::TextureOptions::LINEAR);
@@ -137,7 +137,16 @@ impl Expressions {
             }
         }
         let frame=if crate::bar_layout::animations_enabled(){expression.frame(time)}else{7};
-        let uv=Rect::from_min_max(egui::pos2(0.0,frame as f32/16.0),egui::pos2(1.0,(frame+1) as f32/16.0));
+        // 序列图 144×1440（16 帧纵向，每帧 144×90）。LINEAR 采样若用帧的精确
+        // UV 边界，会在矩形上边(v=frame/16)和右边(u=1)采到相邻帧/相邻列的像素，
+        // 在精灵边框上漏出一条白线（切换动作换帧时尤其明显）。
+        // 内缩半纹素避开边界，矩形内容不变、白线消失。
+        let inset_u = 0.5 / 144.0;
+        let inset_v = 0.5 / 1440.0;
+        let uv=Rect::from_min_max(
+            egui::pos2(inset_u, frame as f32/16.0 + inset_v),
+            egui::pos2(1.0 - inset_u, (frame+1) as f32/16.0 - inset_v),
+        );
         c.painter.image(self.sheet.as_ref().unwrap().2.id(),c.rect(cx-24.0,0.0,48.0,30.0),uv,Color32::WHITE);
         true
     }
@@ -218,29 +227,35 @@ mod tests {
     #[test]
     fn only_the_playing_sheet_is_uploaded_and_light_skins_keep_dark_eyes(){
         let ctx=egui::Context::default();let mut expressions=Expressions::default();expressions.play(Expression::Wink);
-        let frame=|expressions:&mut Expressions,palette|ctx.run(Default::default(),|ctx|{
-            egui::CentralPanel::default().show(ctx,|ui|{
+        let frame=|expressions:&mut Expressions,palette|ctx.run_ui(Default::default(), |ui|{
+            egui::CentralPanel::default().show(ui,|ui|{
                 let card=Card::new(ui,egui::Pos2::ZERO,ui.max_rect());assert!(expressions.draw(&card,24.0,palette));
             });
         });
-        let output=frame(&mut expressions,None);let id=expressions.sheet.as_ref().unwrap().2.id();
-        let delta=&output.textures_delta.set.iter().find(|(texture,_)|*texture==id).unwrap().1;
-        let egui::ImageData::Color(image)=&delta.image else{panic!("表情应为彩色纹理")};
-        assert_eq!(image.size,[144,1440],"只上传正在播放的表情，不上传整张图集");
-        let white=image.pixels.iter().position(|p|p.a()>250&&p.r()>240&&p.g()>240&&p.b()>240).unwrap();
-        assert!(!frame(&mut expressions,None).textures_delta.set.iter().any(|(texture,_)|*texture==id),"同一表情、同一皮肤不能重复解码或上传");
+        let mut output=frame(&mut expressions,None);let id=expressions.sheet.as_ref().unwrap().2.id();
+        let delta=&output.textures_delta.set.iter().find(|(texture,_)|**texture==id).unwrap().1[0];
+        let egui::ImageData::Color(image)=&delta.image;
+        assert_eq!(image.resolution(),[144,1440],"只上传正在播放的表情，不上传整张图集");
+        let white=image.pixels().iter().position(|p|p.a()>250&&p.r()>240&&p.g()>240&&p.b()>240).unwrap();
+        output.textures_delta.clear();
+        let mut repeat=frame(&mut expressions,None);
+        assert!(!repeat.textures_delta.set.iter().any(|(texture,_)|*texture==id),"同一表情、同一皮肤不能重复解码或上传");
+        repeat.textures_delta.clear();
         for palette in [crate::skin_paint::CREAM,crate::skin_paint::GLASS_LIGHT] {
-            let output=frame(&mut expressions,Some(palette));assert_eq!(expressions.sheet.as_ref().unwrap().2.id(),id);
-            let delta=&output.textures_delta.set.iter().find(|(texture,_)|*texture==id).unwrap().1;
-            let egui::ImageData::Color(image)=&delta.image else{unreachable!()};
-            assert!(image.pixels[white].r()<70&&image.pixels[white].g()<70&&image.pixels[white].b()<70,"浅色皮肤上的眼睛应为深色");
+            let mut output=frame(&mut expressions,Some(palette));assert_eq!(expressions.sheet.as_ref().unwrap().2.id(),id);
+            let delta=&output.textures_delta.set.iter().find(|(texture,_)|**texture==id).unwrap().1[0];
+            let egui::ImageData::Color(image)=&delta.image;
+            assert!(image.pixels()[white].r()<70&&image.pixels()[white].g()<70&&image.pixels()[white].b()<70,"浅色皮肤上的眼睛应为深色");
+            output.textures_delta.clear();
         }
         expressions.play(Expression::Search);
-        let output=frame(&mut expressions,None);assert_eq!(expressions.sheet.as_ref().unwrap().2.id(),id,"换表情原地替换，不新建纹理");
+        let mut output=frame(&mut expressions,None);assert_eq!(expressions.sheet.as_ref().unwrap().2.id(),id,"换表情原地替换，不新建纹理");
         assert!(output.textures_delta.set.iter().any(|(texture,_)|*texture==id));
+        output.textures_delta.clear();
         for _ in 0..100 {expressions.step(PetState::Awake,0.1,true);if expressions.current().is_none(){break;}}
         assert!(expressions.current().is_none() && expressions.sheet.is_none(),"播完释放纹理，不常驻显存");
-        let output=ctx.run(Default::default(),|_|{});assert!(output.textures_delta.free.contains(&id));
+        let mut output=ctx.run_ui(Default::default(), |_| {});assert!(output.textures_delta.free.contains(&id));
+        output.textures_delta.clear();
     }
 
     #[test]

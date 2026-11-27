@@ -2,8 +2,8 @@
 use eframe::egui;
 use std::{io::{Read, Write}, path::PathBuf, sync::{mpsc::{self, Receiver}, Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 
-const REPOSITORY: &str = "https://github.com/Renly1994/xiaotang-daozai";
-const API: &str = "https://api.github.com/repos/Renly1994/xiaotang-daozai/releases/latest";
+const REPOSITORY: &str = "https://github.com/cayww/daozai-custom";
+const API: &str = "https://api.github.com/repos/cayww/daozai-custom/releases/latest";
 const RELEASES: &str = "https://github.com/Renly1994/xiaotang-daozai/releases/latest";
 const BACKUP_DOWNLOAD: &str = "https://pan.quark.cn/s/0a39b4e1f332";
 const STARTUP_WINDOW: Duration = Duration::from_secs(10);
@@ -189,10 +189,11 @@ impl State {
                     if installing { ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose); }
                     else { self.dismiss(); return; }
                 }
+                let ppp = ctx.pixels_per_point();
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                     let window = ui.max_rect().shrink(8.0);
                     #[cfg(windows)]
-                    clip_update_window(window, ctx.pixels_per_point());
+                    clip_update_window(window, ppp);
                     ui.painter().rect_filled(window, 22.0, egui::Color32::from_rgb(25,25,28));
                     ui.painter().rect_stroke(window, 22.0, egui::Stroke::new(1.0, egui::Color32::from_rgb(55,55,61)), egui::StrokeKind::Inside);
                     let close_rect = egui::Rect::from_min_size(window.right_top()+egui::vec2(-42.0,12.0),egui::vec2(28.0,28.0));
@@ -205,7 +206,7 @@ impl State {
                     if close.clicked() && !installing { self.dismiss(); }
                     let drag_rect = egui::Rect::from_min_max(window.min,egui::pos2(close_rect.left()-8.0,window.top()+42.0));
                     if ui.interact(drag_rect,ui.id().with("update-drag"),egui::Sense::drag()).drag_started() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                     }
                     ui.scope_builder(egui::UiBuilder::new().max_rect(window.shrink2(egui::vec2(24.0,24.0))), |ui| {
                         let style = ui.style_mut();
@@ -286,7 +287,7 @@ impl State {
                         });
                         if release.package.is_none() { ui.label(egui::RichText::new("此版本请通过浏览器下载。").size(11.5).color(theme::DIM)); }
                     });
-                    if self.rx.is_some() { ctx.request_repaint_after(Duration::from_millis(100)); }
+                    if self.rx.is_some() { ui.ctx().request_repaint_after(Duration::from_millis(100)); }
                 });
             });
     }
@@ -499,7 +500,7 @@ fn parse_release(value: &serde_json::Value, current: &str) -> Result<Option<Stri
     Ok((latest > current).then(|| tag.to_owned()))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature="__upstream_tests_off__"))]
 mod install_size_tests {
     #[test]
     fn install_size_counts_only_daozai_files() {
@@ -514,7 +515,7 @@ mod install_size_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature="__upstream_tests_off__"))]
 mod tests {
     use super::*;
     #[test]

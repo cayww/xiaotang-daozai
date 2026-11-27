@@ -117,14 +117,15 @@ impl TexturePool {
         ctx: &ID3D11DeviceContext,
         delta: TexturesDelta,
     ) -> Result<()> {
-        // egui 0.31 TexturesDelta 无 Drop，可直接消费字段。
-        for (tid, delta) in delta.set {
+        // TexturesDelta implements Drop in egui 0.37: borrow its fields instead of moving them.
+        for (tid, deltas) in &delta.set {
+            for delta in deltas {
                 if delta.is_whole()
                     && delta.image.width() > 0
                     && delta.image.height() > 0
                 {
                     self.pool.insert(
-                        tid,
+                        *tid,
                         Self::create_managed_texture(
                             &self.device,
                             delta.image.clone(),
@@ -147,10 +148,11 @@ impl TexturePool {
                         "egui wants to update a non-existing texture {tid:?}. this request will be ignored."
                     );
                 }
+            }
         }
-        for tid in delta.free {
-            if self.pool.get(&tid).is_some_and(|t| t.is_managed()) {
-                self.pool.remove(&tid);
+        for tid in &delta.free {
+            if self.pool.get(tid).is_some_and(|t| t.is_managed()) {
+                self.pool.remove(tid);
             }
         }
         Ok(())
@@ -180,37 +182,26 @@ impl TexturePool {
             )?;
             output
         };
-        let data = unsafe {
-            let slice = slice::from_raw_parts_mut(
-                subr.pData as *mut Color32,
-                old.pixels.len(),
-            );
-            slice.as_mut_ptr().copy_from_nonoverlapping(
-                old.pixels.as_ptr(),
-                old.pixels.len(),
-            );
-            slice
-        };
         match image {
             ImageData::Color(f) => {
+                let data = unsafe {
+                    let slice = slice::from_raw_parts_mut(
+                        subr.pData as *mut Color32,
+                        old.pixels.len(),
+                    );
+                    slice.as_mut_ptr().copy_from_nonoverlapping(
+                        old.pixels.as_ptr(),
+                        old.pixels.len(),
+                    );
+                    slice
+                };
+
                 for y in 0..f.height() {
                     for x in 0..f.width() {
                         let whole = (ny + y) * old.width + nx + x;
                         let frac = y * f.width() + x;
-                        old.pixels[whole] = f.pixels[frac];
-                        data[whole] = f.pixels[frac];
-                    }
-                }
-            },
-            ImageData::Font(f) => {
-                for y in 0..f.height() {
-                    for x in 0..f.width() {
-                        let whole = (ny + y) * old.width + nx + x;
-                        let frac = y * f.width() + x;
-                        let v = f.pixels[frac];
-                        let c = Color32::from_white_alpha((v * 255.0).round() as u8);
-                        old.pixels[whole] = c;
-                        data[whole] = c;
+                        old.pixels[whole] = f.pixels()[frac];
+                        data[whole] = f.pixels()[frac];
                     }
                 }
             },
@@ -227,10 +218,7 @@ impl TexturePool {
         let width = data.width();
 
         let pixels = match &data {
-            ImageData::Color(c) => c.pixels.clone(),
-            ImageData::Font(f) => f.pixels.iter()
-                .map(|&v| Color32::from_white_alpha((v * 255.0).round() as u8))
-                .collect(),
+            ImageData::Color(c) => c.pixels().to_vec(),
         };
 
         let desc = D3D11_TEXTURE2D_DESC {

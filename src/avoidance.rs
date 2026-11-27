@@ -110,7 +110,7 @@ impl Picker {
             if self.rx.is_some(){ui.horizontal(|ui|{ui.spinner();ui.label("正在读取应用…");});}
             let query=self.query.trim().to_lowercase();
             let entries:Vec<_>=self.entries.iter().filter(|a|a.name.to_lowercase().contains(&query)||a.title.to_lowercase().contains(&query)).cloned().collect();
-            egui::ScrollArea::vertical().id_salt("avoidance-apps").max_height((ctx.screen_rect().height()-250.0).clamp(100.0,285.0)).show(ui,|ui|{
+            egui::ScrollArea::vertical().id_salt("avoidance-apps").max_height((ctx.content_rect().height()-250.0).clamp(100.0,285.0)).show(ui,|ui|{
                 if entries.is_empty() && self.rx.is_none(){ui.label("未找到匹配的应用，请先打开应用后刷新。");}
                 for app in &entries {
                     let reason=Self::reason(app,settings);

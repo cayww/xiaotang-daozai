@@ -68,6 +68,7 @@ impl Default for Fluid {
 }
 
 impl Fluid {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -189,6 +190,14 @@ impl Fluid {
 
     /// 把一个顶点合成成颜色（未预乘）。`x/y` 是岛体局部坐标。
     pub fn compose(&self, x: f32, y: f32, w: f32, h: f32, expand: f32) -> Color32 {
+        let (tint, glow, glow_a, seek_xy, seek_a) = self.render_state();
+        self.compose_with(x, y, w, h, expand, tint, glow, glow_a, seek_xy, seek_a)
+    }
+
+    /// compose 的无状态变体：调用方预先取好 render_state()，供逐像素循环复用，
+    /// 避免在 12800 次循环里重复调用 tint_now() 等帧内不变量。
+    pub fn compose_with(&self, x: f32, y: f32, w: f32, h: f32, expand: f32,
+                        tint: [f32;3], glow: (f32,f32), glow_a: f32, seek_xy: (f32,f32), seek_a: f32) -> Color32 {
         let w = w.max(1.0);
         let h = h.max(1.0);
         let (u, v) = ((x / w).clamp(0.0, 1.0), (y / h).clamp(0.0, 1.0));
@@ -202,33 +211,37 @@ impl Fluid {
         let mut c = [g * a0; 3];
 
         // 2) 封面主色淡彩：贴着封面那一侧最浓，向右迅速衰减
-        let tint = self.tint_now();
         let edge = 0.22 + 0.78 * (-(u / 0.32).powi(2)).exp();
         over(&mut c, &mut a, tint, 0.22 * edge * (0.55 + 0.45 * expand));
 
         // 3) 光标光晕：跟着鼠标的一团散光
-        if self.glow_a > 0.003 {
-            let dx = (x - self.glow.0) / GLOW_RX;
-            let dy = (y - self.glow.1) / GLOW_RY;
+        if glow_a > 0.003 {
+            let dx = (x - glow.0) / GLOW_RX;
+            let dy = (y - glow.1) / GLOW_RY;
             let e = (-(dx * dx + dy * dy) * 1.5).exp();
-            over(&mut c, &mut a, [1.0, 1.0, 1.0], 0.12 * e * self.glow_a);
+            over(&mut c, &mut a, [1.0, 1.0, 1.0], 0.12 * e * glow_a);
         }
 
         // 4) 追光：头部往**后**拖一条很淡的尾光，头前几乎立刻收掉。
         //    和进度条上那道彗尾同方向，面板上才不会出现「一团圆灯」。
-        if self.seek_a > 0.003 {
-            let dx = x - self.seek_xy.0;
+        if seek_a > 0.003 {
+            let dx = x - seek_xy.0;
             let along = if dx >= 0.0 {
                 (-(dx / SEEK_LEAD).powi(2) * 1.6).exp()
             } else {
                 (-(-dx / SEEK_TAIL).powf(1.3)).exp()
             };
-            let dy = (y - self.seek_xy.1) / SEEK_RY;
+            let dy = (y - seek_xy.1) / SEEK_RY;
             let e = along * (-(dy * dy) * 1.6).exp();
-            over(&mut c, &mut a, tint, 0.065 * e * self.seek_a);
+            over(&mut c, &mut a, tint, 0.065 * e * seek_a);
         }
 
         unmultiply(c, a)
+    }
+
+    /// compose() 依赖的全部运行状态快照，供上层做纹理缓存的脏判断。
+    pub fn render_state(&self) -> ([f32;3],(f32,f32),f32,(f32,f32),f32) {
+        (self.tint_now(), self.glow, self.glow_a, self.seek_xy, self.seek_a)
     }
 
     /// 是否还需要连续刷新（功耗闸门）。
@@ -244,7 +257,7 @@ impl Fluid {
     /// 从封面图取一个「不太脏」的主色：暗部和低饱和像素权重更低，
     /// 取完再把明度归一，保证淡彩看得见但不会变成霓虹。
     pub fn tint_from_image(image: &ColorImage) -> [f32; 3] {
-        let [w, h] = image.size;
+        let [w, h] = image.resolution();
         if w == 0 || h == 0 {
             return NEUTRAL;
         }
@@ -254,7 +267,7 @@ impl Fluid {
         while y < h {
             let mut x = 0;
             while x < w {
-                let p = image.pixels[y * w + x];
+                let p = image.pixels()[y * w + x];
                 let (rr, gg, bb) = (p.r() as f32 / 255.0, p.g() as f32 / 255.0, p.b() as f32 / 255.0);
                 let mx = rr.max(gg).max(bb);
                 let mn = rr.min(gg).min(bb);
@@ -334,7 +347,7 @@ mod tests {
     use super::*;
 
     fn image_of(color: Color32) -> ColorImage {
-        ColorImage { size: [8, 8], pixels: vec![color; 64] }
+        ColorImage::new([8, 8], vec![color; 64])
     }
 
     fn lum(c: Color32) -> u32 {
@@ -529,7 +542,7 @@ mod tests {
         let mut img = image_of(Color32::from_rgb(0, 0, 0));
         for y in 2..6 {
             for x in 2..6 {
-                img.pixels[y * 8 + x] = Color32::from_rgb(220, 60, 90);
+                img.pixels_mut()[y * 8 + x] = Color32::from_rgb(220, 60, 90);
             }
         }
         let t = Fluid::tint_from_image(&img);

@@ -18,7 +18,7 @@ impl WheelInput {
         if response.hovered() {
             let (delta,now) = ctx.input(|i| {
                 let delta = i.events.iter().filter_map(|event| match event {
-                    egui::Event::MouseWheel {unit,delta,modifiers} if !modifiers.ctrl && !modifiers.command =>
+                    egui::Event::MouseWheel {unit,delta,modifiers,..} if !modifiers.ctrl && !modifiers.command =>
                         Some(-delta.y * if *unit==egui::MouseWheelUnit::Point {1.0} else {40.0}),
                     _ => None,
                 }).sum::<f32>();
@@ -30,7 +30,7 @@ impl WheelInput {
                 self.scroll+=delta;
                 scroll_steps=(self.scroll/40.0).trunc() as i64;
                 self.scroll-=scroll_steps as f32*40.0;
-                ctx.input_mut(|i|{i.raw_scroll_delta=egui::Vec2::ZERO;i.smooth_scroll_delta=egui::Vec2::ZERO;});
+                ctx.input_mut(|i|{i.smooth_scroll_delta=egui::Vec2::ZERO;});
             }
         }
         if response.drag_started() {self.drag=0.0;}

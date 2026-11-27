@@ -1,7 +1,5 @@
 //! 岛内本机日程表单。
 use crate::{app::{App,Cmd,CALENDAR_PAGE},local_calendar::{self,Draft},paint::{self,Card,H},theme::{self,W}};
-#[cfg(all(windows, feature = "sdk-material"))]
-use crate::material::ControlRole;
 use eframe::egui::{self,Color32};
 use chrono::{Datelike, Local, Months, NaiveDate, NaiveTime, Timelike};
 use crate::task_picker::WheelInput;
@@ -20,7 +18,7 @@ fn picker_button(c: &Card, x: f32, width: f32, id: &str, label: &str, color: Col
     response.clicked()
 }
 
-fn picker_cell(c: &Card, (x,y,width,height): (f32,f32,f32,f32), id: impl std::hash::Hash, label: &str, selected: bool) -> bool {
+fn picker_cell(c: &Card, (x,y,width,height): (f32,f32,f32,f32), id: impl std::hash::Hash + std::fmt::Debug, label: &str, selected: bool) -> bool {
     let response = c.hit(x,y,width,height,id);
     let fill = if selected {PICKER_SELECTED} else if response.hovered() {theme::BTN_HOVER} else {theme::CARD};
     c.fill(x,y,width,height,5.0,fill);
@@ -223,7 +221,7 @@ impl App {
     }
     pub(crate) fn draw_calendar_editor(&mut self,c:&Card){
         let glassy=self.glassy();
-        let glass_gpu=self.glass_controls_ready();
+        let glass_gpu=self.ctl_glass_ready();
         let glass=|level|glassy.then_some((glass_gpu,level,0.42));
         let Some(d)=self.calendar.draft.as_mut() else{return;};
         if let Some(mut picker)=d.picker.take() {
@@ -245,7 +243,7 @@ impl App {
         if !d.all_day {for y in [71.0,103.0]{c.fill(214.0,y,66.0,23.0,6.0,theme::CARD);}}
         let (all_day,b)=paint::material_capsule(c,294.0,72.0,76.0,21.0,"calendar-editor-all-day",
             if d.all_day{Color32::from_rgb(28,65,100)}else{theme::BTN},theme::BTN_HOVER,
-            glass(if d.all_day {0.55}else{0.12}),#[cfg(all(windows, feature = "sdk-material"))] ControlRole::CalAllDay);
+            glass(if d.all_day {0.55}else{0.12}));
         if glass_gpu && d.all_day {
             let from=paint::chrome_mark(c);
             b.fill(294.0,72.0,76.0,21.0,10.5,Color32::from_white_alpha(28));
@@ -272,7 +270,7 @@ impl App {
             let x=86.0+i as f32*(width+3.0);let on=if d.all_day{d.reminder.is_some()==value.is_some()}else{d.reminder==value};
             let (r,b)=paint::material_capsule(c,x,136.0,width,21.0,&format!("calendar-editor-reminder-{i}"),
                 if on{Color32::from_rgb(28,65,100)}else{theme::BTN},theme::BTN_HOVER,
-                glass(if on {0.55}else{0.12}),#[cfg(all(windows, feature = "sdk-material"))] ControlRole::CalReminder);
+                glass(if on {0.55}else{0.12}));
             if glass_gpu && on {
                 let from=paint::chrome_mark(c);
                 b.fill(x,136.0,width,21.0,10.5,Color32::from_white_alpha(28));
@@ -286,15 +284,15 @@ impl App {
         let mut delete=false;
         if d.uid.is_some(){
             let (r,b)=paint::material_capsule(c,43.0,188.0,82.0,22.0,"calendar-editor-delete",theme::BTN,theme::BTN_HOVER,
-                glass(0.16),#[cfg(all(windows, feature = "sdk-material"))] ControlRole::CalDelete);
+                glass(0.16));
             b.centered_text(84.0,199.0,if d.confirm_delete{"确认删除"}else{"删除日程"},9.5,W::Regular,theme::RED,H::Center);
             if r.clicked(){if d.confirm_delete{delete=true;}else{d.confirm_delete=true;}}
         }
         let (cancel,b)=paint::material_capsule(c,224.0,188.0,64.0,22.0,"calendar-editor-cancel",theme::BTN,theme::BTN_HOVER,
-            glass(0.16),#[cfg(all(windows, feature = "sdk-material"))] ControlRole::CalCancel);
+            glass(0.16));
         b.centered_text(256.0,199.0,"取消",10.0,W::Regular,theme::WHITE,H::Center);
         let (save,b)=paint::material_capsule(c,298.0,188.0,72.0,22.0,"calendar-editor-save",accent,Color32::from_rgb(110,180,255),
-            glass(0.55),#[cfg(all(windows, feature = "sdk-material"))] ControlRole::CalSave);
+            glass(0.55));
         if glassy {
             let (hover,_)=c.hover_t(&save);
             b.fill(298.0,188.0,72.0,22.0,11.0,paint::alpha(accent,0.42+hover*0.16));
@@ -306,7 +304,7 @@ impl App {
         let Some(d)=self.calendar.draft.as_mut() else{return;};
         if d.picker.is_some() {return;}
         let mut input=|text:&mut String,id:&str,x:f32,y:f32,width:f32|ui.put(egui::Rect::from_min_size(origin+egui::vec2(x,y),egui::vec2(width,19.0)),
-            egui::TextEdit::singleline(text).id(egui::Id::new(id)).frame(false).margin(egui::Margin::ZERO).text_color(theme::WHITE).font(theme::font(11.0,W::Regular)));
+            egui::TextEdit::singleline(text).id(egui::Id::new(id)).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).text_color(theme::WHITE).font(theme::font(11.0,W::Regular)));
         let name=input(&mut d.title,"calendar-local-title",92.0,41.0,272.0);
         input(&mut d.start_date,"calendar-local-start-date",92.0,74.0,86.0);
         input(&mut d.end_date,"calendar-local-end-date",92.0,106.0,86.0);

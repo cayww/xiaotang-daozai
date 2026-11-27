@@ -90,9 +90,9 @@ fn temp_text(value: f32) -> String {
 /// 数字中线统一按「0」量取，所有温度共享同一条中线，零下与否都不会上下跳动。
 fn temp_ink(c: &Card, text: &str, size: f32, weight: W) -> (f32, f32) {
     let zero = c.galley("0", size, weight, theme::WHITE);
-    let asc = zero.rows.first().and_then(|r| r.glyphs.first()).map(|g| g.pos.y).unwrap_or(size * c.s);
-    let mid = (zero.mesh_bounds.center().y - asc) / c.s;
-    let ink = |t: &str| { let b = c.galley(t, size, weight, theme::WHITE).mesh_bounds; (b.width() / c.s, b.min.x / c.s) };
+    let asc = zero.rows.first().and_then(|r| r.glyphs.first()).map(|g| g.pos.y).unwrap_or(size);
+    let mid = zero.mesh_bounds.center().y - asc;
+    let ink = |t: &str| { let b = c.galley(t, size, weight, theme::WHITE).mesh_bounds; (b.width(), b.min.x) };
     match text.strip_prefix('-') {
         Some(rest) => { let (dash, _) = ink("-"); (dash + size * 0.07 + ink(rest).0, mid) }
         None => (ink(text).0, mid),
@@ -108,14 +108,14 @@ fn paint_temp(c: &Card, x: f32, base: f32, text: &str, size: f32, weight: W, col
         Some(rest) => {
             let dash = c.galley("-", size, weight, color).mesh_bounds;
             // 字形网格四周各带半个像素的抗锯齿留边，减掉才是连字符真实的长短与粗细。
-            let pad = 1.0 / c.ui.ctx().pixels_per_point();
-            let (len, thick) = ((dash.width() - pad) / c.s, ((dash.height() - pad) / c.s).max(1.2));
+            let pad = 1.0 / (c.ui.ctx().pixels_per_point() * c.s);
+            let (len, thick) = (dash.width() - pad, (dash.height() - pad).max(1.2));
             c.fill(left, base + mid - thick / 2.0, len, thick, thick * 0.3, color);
             (rest, left + len + size * 0.07)
         }
         None => (text, left),
     };
-    let bearing = c.galley(digits, size, weight, color).mesh_bounds.min.x / c.s;
+    let bearing = c.galley(digits, size, weight, color).mesh_bounds.min.x;
     c.text(start - bearing, base, digits, size, weight, color, H::Left);
     width
 }
@@ -558,14 +558,17 @@ fn paint_forecast(c: &Card, snapshot: &weather::Snapshot, t: f32, lift: f32, pre
     stat_tile(c, tx[1], 38.0, tw, "湿度", &snapshot.humidity.map(|v| format!("{v}%")).unwrap_or(dash.clone()), |c, x, y| paint::droplet(c, x, y, 11.0, RAIN));
     stat_tile(c, tx[0], 77.0, tw, "风速", &snapshot.wind.map(|v| format!("{v:.0} km/h")).unwrap_or(dash), |c, x, y| wind_glyph(c, x, y, theme::CYAN));
     // 第四张是日照入口：暖色底，箭头轻轻摆动提示可点；悬停时小太阳从地平线升起，按下时卡片微缩。
-    let entry = c.scaled(tx[1] + tw / 2.0, 94.0, 1.0 - 0.05 * press);
-    let c = &entry;
-    c.fill(tx[1], 77.0, tw, 34.0, 9.0, paint::alpha(SUN, 0.13 + 0.07 * lift));
-    sunrise_glyph(c, tx[1] + 14.0, 77.0 + 16.0, lift, SUN);
-    c.text(tx[1] + 27.0, 77.0 + 14.5, &format!("日出 {}", snapshot.sunrise.as_deref().unwrap_or("--:--")), 9.5, W::Regular, theme::GRAY, H::Left);
-    c.text(tx[1] + 27.0, 77.0 + 28.0, &format!("日落 {}", snapshot.sunset.as_deref().unwrap_or("--:--")), 9.5, W::Semibold, theme::WHITE, H::Left);
-    let nudge = (t * 3.0).sin() * 1.2;
-    c.path(&[(tx[1] + tw - 9.0 + nudge, 90.0), (tx[1] + tw - 6.0 + nudge, 94.0), (tx[1] + tw - 9.0 + nudge, 98.0)], 1.3, paint::alpha(SUN, 0.9));
+    // 缩放只作用于这张卡片本身：用局部作用域承载 entry，避免遮蔽外层 c 而把下方七日预报一起缩小。
+    {
+        let entry = c.scaled(tx[1] + tw / 2.0, 94.0, 1.0 - 0.05 * press);
+        let c = &entry;
+        c.fill(tx[1], 77.0, tw, 34.0, 9.0, paint::alpha(SUN, 0.13 + 0.07 * lift));
+        sunrise_glyph(c, tx[1] + 14.0, 77.0 + 16.0, lift, SUN);
+        c.text(tx[1] + 27.0, 77.0 + 14.5, &format!("日出 {}", snapshot.sunrise.as_deref().unwrap_or("--:--")), 9.5, W::Regular, theme::GRAY, H::Left);
+        c.text(tx[1] + 27.0, 77.0 + 28.0, &format!("日落 {}", snapshot.sunset.as_deref().unwrap_or("--:--")), 9.5, W::Semibold, theme::WHITE, H::Left);
+        let nudge = (t * 3.0).sin() * 1.2;
+        c.path(&[(tx[1] + tw - 9.0 + nudge, 90.0), (tx[1] + tw - 6.0 + nudge, 94.0), (tx[1] + tw - 9.0 + nudge, 98.0)], 1.3, paint::alpha(SUN, 0.9));
+    }
 
     // 下方七日预报：图标、降水概率，以及贯穿七天的高低温曲线。
     c.seg((24.0, 122.0), (395.0, 122.0), 0.8, Color32::from_white_alpha(16));
@@ -719,27 +722,28 @@ impl App {
 
     pub(crate) fn weather_city_picker(&mut self, ui: &mut egui::Ui) -> bool {
         use crate::extras::{settings_control_row,settings_hint};
-        let popup=egui::Id::new("weather-city-options");
+        let popup=egui::Id::unique("weather-city-options");
         let mut enter=false;
+        let mut open_cmd:Option<egui::SetOpenCommand>=None;
         let response=settings_control_row(ui,"城市名称",80.0,|ui|{
             ui.horizontal(|ui|{
                 let input=ui.add_sized([ui.available_width()-38.0,32.0],egui::TextEdit::singleline(&mut self.weather.city_input)
-                    .id_salt("weather-city-input").vertical_align(egui::Align::Center).margin(egui::vec2(10.0,7.0)).hint_text("输入城市名称搜索"));
+                    .id_salt("weather-city-input").align(egui::Align2::LEFT_CENTER).margin(egui::vec2(10.0,7.0)).hint_text("输入城市名称搜索"));
                 let arrow=ui.add_sized([30.0,32.0],egui::Button::new("").corner_radius(7.0)).on_hover_text("选择具体地区");
-                let center=arrow.rect.center();ui.painter().add(egui::Shape::line(vec![center+egui::vec2(-4.0,-2.0),center+egui::vec2(0.0,2.0),center+egui::vec2(4.0,-2.0)],egui::Stroke::new(1.5,ui.visuals().text_color())));
-                if input.changed() || input.clicked() {ui.memory_mut(|m|m.open_popup(popup));}
-                if arrow.clicked() {ui.memory_mut(|m|m.toggle_popup(popup));}
+                let center=arrow.rect.center();ui.painter().add(egui::Shape::line(vec![center+egui::vec2(-4.0,-2.0),center+egui::vec2(0.0,2.0),center+egui::vec2(4.0,-2.0)],egui::Stroke::new(1.5_f32,ui.visuals().text_color())));
+                if input.changed() || input.clicked() {open_cmd=Some(egui::SetOpenCommand::Bool(true));};
+                if arrow.clicked() {open_cmd=Some(egui::SetOpenCommand::Toggle);};
                 enter=input.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter));
-                if enter && self.weather.draft_city().is_none() {ui.memory_mut(|m|m.open_popup(popup));}
+                if enter && self.weather.draft_city().is_none() {open_cmd=Some(egui::SetOpenCommand::Bool(true));};
                 input.union(arrow)
             }).inner
         });
         if !ui.is_enabled() {return false;}
-        if !ui.ctx().viewport(|viewport|viewport.ime_composing){self.weather.cities.update(&self.weather.city_input,self.t);}
+        if !ui.ctx().input(|i|i.events.iter().any(|e|matches!(e,egui::Event::Ime(egui::ImeEvent::Enabled|egui::ImeEvent::Preedit{..})))){self.weather.cities.update(&self.weather.city_input,self.t);}
         if self.weather.cities.pending() && self.weather.city_input.trim().chars().count()>=2 {ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));}
         let mut selected=None;
         let saved=self.settings.weather_saved.clone();
-        egui::popup::popup_below_widget(ui,popup,&response,egui::popup::PopupCloseBehavior::CloseOnClickOutside,|ui|{
+        egui::Popup::from_response(&response).id(popup).open_memory(open_cmd).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui|{
             ui.spacing_mut().item_spacing.y=2.0;
             let weak=ui.visuals().weak_text_color();
             let note=|ui:&mut egui::Ui,text:&str|{ui.add_space(6.0);ui.label(egui::RichText::new(text).size(12.0).color(weak));ui.add_space(6.0);};
@@ -760,7 +764,7 @@ impl App {
         });
         if let Some(position)=selected {
             self.weather.city_input=position.label.clone();self.weather.selected_city=Some(position);
-            ui.memory_mut(|m|m.close_popup());
+            egui::Popup::close_id(ui.ctx(), popup);
         }
         if let Some(position)=self.weather.picked_city(){settings_hint(ui,&format!("已选择：{} · {}",position.label,position.region));}
         else {settings_hint(ui,"输入中英文城市名，从下拉列表选择具体地区，再点「添加」。");}
@@ -770,7 +774,7 @@ impl App {
     /// 城市切换入口：「📍 地名 ▾」。有天气时就是实况区的地点行，没有数据时画在页面中下方。
     /// 返回入口的命中区域（局部坐标 x, y, w, h）。
     fn weather_place_trigger(&self, c: &Card, snapshot: Option<&weather::Snapshot>) -> (f32, f32, f32, f32) {
-        let open=c.ui.ctx().animate_bool_with_time(egui::Id::new(("weather-picker",c.live)),self.weather.picker_open,0.16);
+        let open=c.ui.ctx().animate_bool_with_time(egui::Id::unique(("weather-picker",c.live)),self.weather.picker_open,0.16);
         match snapshot {
             // 地点文字由 paint_forecast 绘制，这里只补 ▾ 并给出命中区域。
             Some(snapshot)=>{
@@ -866,7 +870,7 @@ impl App {
         let text = pill_temp_text(snapshot);
         // 与绘制一致：按墨迹宽度计算（含手绘减号），不会额外撑出左侧空白。
         let size = theme::size::PILL_CLOCK;
-        let ink_w = |t: &str| ctx.fonts(|fonts| fonts.layout_no_wrap(t.to_string(), theme::font(size, W::Bold), theme::WHITE).mesh_bounds.width());
+        let ink_w = |t: &str| ctx.fonts_mut(|fonts| fonts.layout_no_wrap(t.to_string(), theme::font(size, W::Bold), theme::WHITE).mesh_bounds.width());
         let ink = match text.strip_prefix('-') { Some(rest) => ink_w("-") + size * 0.07 + ink_w(rest), None => ink_w(&text) }.ceil();
         let chip = PILL_ICON + PILL_GAP + ink + 2.0;
         Some(chip - crate::bar_layout::WEATHER_WIDTH)
@@ -919,8 +923,8 @@ impl App {
         paint_temp(c, left + PILL_ICON + PILL_GAP, base, &text, theme::size::PILL_CLOCK, W::Bold, if stale { theme::GRAY } else { theme::WHITE }, H::Left);
     }
 
-    pub(crate) fn page_weather(&mut self, c: &Card, header: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
-        self.page_weather_body(c,header,env,cmds);
+    pub(crate) fn page_weather(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
+        self.page_weather_body(c,env,cmds);
         if self.weather.solar_open {self.weather.picker_open=false;return;}
         // 地点行「📍 地名 ▾」是城市切换入口：在内容点击区之后注册，优先于「轻点切换日照」；
         // 面板最后注册，命中优先级最高。
@@ -931,16 +935,16 @@ impl App {
         if hover>0.0 {c.fill(x,y,w,h,h/2.0,Color32::from_white_alpha((hover*14.0) as u8));}
         if place.clicked() {self.weather.picker_open=!self.weather.picker_open;}
         let ctx=c.ui.ctx().clone();
-        let open=ctx.animate_bool_with_time(egui::Id::new(("weather-picker",c.live)),self.weather.picker_open,0.16);
+        let open=ctx.animate_bool_with_time(egui::Id::unique(("weather-picker",c.live)),self.weather.picker_open,0.16);
         if open>0.0 {self.paint_weather_picker(c,open);}
         if c.live && open>0.0 && open<1.0 {ctx.request_repaint();}
     }
 
-    fn page_weather_body(&mut self, c: &Card, header: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
+    fn page_weather_body(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
         let loading = self.weather.loading;
         let ready=self.weather_can_refresh();
-        header.text(326.0, 23.0, if loading { "更新中" } else if ready { "刷新" } else { "稍后刷新" }, 10.5, W::Regular, if ready { theme::GRAY } else { theme::DIM }, H::Center);
-        if header.hit(304.0, 8.0, 44.0, 21.0, "weather-refresh").on_hover_text("重新获取天气；自动模式会重新定位。请求间隔至少 30 秒，失败后至少 2 分钟").clicked() && ready {
+        c.text(326.0, 23.0, if loading { "更新中" } else if ready { "刷新" } else { "稍后刷新" }, 10.5, W::Regular, if ready { theme::GRAY } else { theme::DIM }, H::Center);
+        if c.hit(304.0, 8.0, 44.0, 21.0, "weather-refresh").on_hover_text("重新获取天气；自动模式会重新定位。请求间隔至少 30 秒，失败后至少 2 分钟").clicked() && ready {
             self.weather_refresh();
         }
         let footer=WEATHER_H-4.0;
@@ -997,17 +1001,17 @@ impl App {
         }
         let ctx=c.ui.ctx().clone();
         // 进页面后先动几秒再静止；指针停在页面上时继续动。离开再回来重新计时。
-        let seen_id=egui::Id::new(("weather-page-seen",c.live));
+        let seen_id=egui::Id::unique(("weather-page-seen",c.live));
         let (mut seen,last)=ctx.data(|d|d.get_temp::<(f64,f64)>(seen_id)).unwrap_or((env.t,env.t));
         if env.t-last>0.5 {seen=env.t;}
         ctx.data_mut(|d|d.insert_temp(seen_id,(seen,env.t)));
         let ambient=c.live && (response.hovered() || env.t-seen<AMBIENT_SECS);
-        let t=ambient_clock(&ctx,egui::Id::new(("weather-ambient",c.live)),ambient,env.t);
+        let t=ambient_clock(&ctx,egui::Id::unique(("weather-ambient",c.live)),ambient,env.t);
         // 日照入口卡的悬停与按下：只在指针落在卡片范围内时生效。
         let on_entry=response.hover_pos().map(|p|c.to_local(p)).is_some_and(|p|(300.0..384.0).contains(&p.x)&&(77.0..111.0).contains(&p.y)) && !self.weather.solar_open;
-        let lift=ctx.animate_bool_with_time(egui::Id::new(("weather-entry-lift",c.live)),on_entry,0.25);
-        let press=ctx.animate_bool_with_time(egui::Id::new(("weather-entry-press",c.live)),on_entry&&response.is_pointer_button_down_on(),0.08);
-        let mix=ctx.animate_bool_with_time(egui::Id::new(("weather-view-blend",c.live)),self.weather.solar_open,0.24);
+        let lift=ctx.animate_bool_with_time(egui::Id::unique(("weather-entry-lift",c.live)),on_entry,0.25);
+        let press=ctx.animate_bool_with_time(egui::Id::unique(("weather-entry-press",c.live)),on_entry&&response.is_pointer_button_down_on(),0.08);
+        let mix=ctx.animate_bool_with_time(egui::Id::unique(("weather-view-blend",c.live)),self.weather.solar_open,0.24);
         let slide=((env.t-self.weather.solar_at) as f32/SUN_SLIDE).clamp(0.0,1.0);
         // 两个视图交叉淡入，同时轻微缩放，切换有景深感。
         if mix<1.0 {
@@ -1088,12 +1092,12 @@ impl App {
         // 右下：更新时间 + 圆形刷新按钮（加载中转圈）。
         let ready = self.weather_can_refresh();
         let (bx, by) = (width - 32.0, 124.0);
-        let button = ui.interact(c.rect(bx - 13.0, by - 13.0, 26.0, 26.0), ui.id().with("weather-hero-refresh"), if ready { egui::Sense::click() } else { egui::Sense::hover() })
+        let button = ui.interact(c.rect(bx - 13.0, by - 13.0, 26.0, 26.0), ui.scope_id().with("weather-hero-refresh"), if ready { egui::Sense::click() } else { egui::Sense::hover() })
             .on_hover_text(if ready { "刷新天气；自动模式会重新定位" } else { "刚刚刷新过，请稍后再试" });
         let hover = ctx.animate_bool_with_time(button.id, ready && button.hovered(), 0.12);
         c.circle(bx, by, 13.0, Color32::from_white_alpha((34.0 + 40.0 * hover) as u8));
         let spin = if self.weather.loading { ctx.request_repaint(); ctx.input(|i| i.time) as f32 * 6.0 } else { 0.0 };
-        paint::reset(&c.scaled(bx, by, 0.95), bx, by, spin, if ready || self.weather.loading { theme::WHITE } else { faint });
+        paint::reset(&c.scaled_static(bx, by, 0.95), bx, by, spin, if ready || self.weather.loading { theme::WHITE } else { faint });
         c.text(bx - 20.0, 128.5, &format!("更新于 {}", weather::clock(snapshot.at)), 11.0, W::Regular, faint, H::Right);
         if button.clicked() { self.weather_refresh(); }
     }
@@ -1102,7 +1106,6 @@ impl App {
         use crate::extras::{settings_card, settings_hint, settings_label};
         use crate::settings_theme::color;
         // 已打开的候选浮层不会继承父级禁用状态。
-        if !ui.is_enabled() {ui.memory_mut(|memory|memory.close_popup());}
         let ctx=ui.ctx().clone();
         let accent=color(&ctx,Color32::from_rgb(96,164,255),Color32::from_rgb(34,108,220));
         ui.add_space(4.0);
@@ -1119,6 +1122,7 @@ impl App {
             ui.add_space(8.0);
         }
         let selected_before=self.weather_source.selected;
+        // 来源配置区（含应用按钮/控制台入口）始终绘制。
         self.weather_source_settings(ui);
         // 本帧刚切换来源：上面已画的天气属于旧来源，丢弃这一帧重画，避免草稿里闪现默认源数据。
         if self.weather_source.selected!=selected_before && applied {ui.ctx().request_discard("天气来源已切换");}
@@ -1226,12 +1230,12 @@ pub(crate) fn city_row(ui: &mut egui::Ui, selected: bool, removable: bool, title
     let pick = ctx.animate_bool_with_time(response.id.with("selected"), selected, 0.18);
     let base = color(&ctx, Color32::from_rgb(35, 35, 38), Color32::WHITE);
     let fill = paint::mix(paint::mix(base, color(&ctx, Color32::from_rgb(46, 46, 52), Color32::from_rgb(242, 244, 248)), hover), paint::mix(base, accent, 0.14), pick);
-    ui.painter().rect(rect, 10.0, fill, egui::Stroke::new(1.0, paint::mix(Color32::TRANSPARENT, accent, pick)), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, 10.0, fill, egui::Stroke::new(1.0_f32, paint::mix(Color32::TRANSPARENT, accent, pick)), egui::StrokeKind::Inside);
     let text = ui.visuals().text_color();
     let weak = ui.visuals().weak_text_color();
     // 单选圆点。
     let dot = egui::pos2(rect.left() + 18.0, rect.center().y);
-    ui.painter().circle_stroke(dot, 7.0, egui::Stroke::new(1.4, paint::mix(weak, accent, pick)));
+    ui.painter().circle_stroke(dot, 7.0, egui::Stroke::new(1.4_f32, paint::mix(weak, accent, pick)));
     if pick > 0.0 { ui.painter().circle_filled(dot, 3.8 * pick, accent); }
     // 缓存天气图标：浅色主题下沿用设置页的浅色配色。
     let canvas = Card::new(ui, rect.min, rect);
@@ -1263,7 +1267,7 @@ pub(crate) fn city_row(ui: &mut egui::Ui, selected: bool, removable: bool, title
         if h > 0.0 { painter.circle_filled(remove_rect.center(), 12.0, paint::alpha(danger, 0.18 * h)); }
         let ink = paint::mix(weak, danger, h);
         let c = remove_rect.center();
-        for (a, b) in [(egui::vec2(-4.0, -4.0), egui::vec2(4.0, 4.0)), (egui::vec2(-4.0, 4.0), egui::vec2(4.0, -4.0))] { painter.line_segment([c + a, c + b], egui::Stroke::new(1.5, ink)); }
+        for (a, b) in [(egui::vec2(-4.0, -4.0), egui::vec2(4.0, 4.0)), (egui::vec2(-4.0, 4.0), egui::vec2(4.0, -4.0))] { painter.line_segment([c + a, c + b], egui::Stroke::new(1.5_f32, ink)); }
         removed = remove.clicked();
     }
     (response.clicked() && !removed, removed)
