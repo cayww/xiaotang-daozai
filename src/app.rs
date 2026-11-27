@@ -2123,12 +2123,12 @@ impl App {
         let layout=|text:String| {
             // 维语等从右往左的歌词：先按阅读顺序分行再逐行转换，否则折行后第一行会是句子的结尾（#200）。
             let font=theme::font(11.0,W::Semibold);
-            let text=crate::rtl_text::display_wrapped(&text,LYRIC_BAR_W-80.0,|s|ctx.fonts(|fonts|fonts.layout_no_wrap(s.to_owned(),font.clone(),ink).size().x)).into_owned();
+            let text=crate::rtl_text::display_wrapped(&text,LYRIC_BAR_W-80.0,|s|ctx.fonts_mut(|fonts|fonts.layout_no_wrap(s.to_owned(),font.clone(),ink).size().x)).into_owned();
             let mut job=egui::text::LayoutJob::simple(text,font,ink,LYRIC_BAR_W-80.0);
             job.halign=egui::Align::Center;
             job.wrap.break_anywhere=true;
             if title {job.wrap.max_rows=1;}
-            ctx.fonts(|fonts|fonts.layout_job(job))
+            ctx.fonts_mut(|fonts|fonts.layout_job(job))
         };
         let mut galley=layout(text.to_owned());
         if let Some((index,_))=current.filter(|_|galley.rows.len()>1) {

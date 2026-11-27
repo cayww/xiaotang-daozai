@@ -450,6 +450,7 @@ unsafe fn apply_style(hwnd: HWND, editing: bool, raise: bool) {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Backend { Dx12, Vulkan }
 
+#[cfg(test)]
 fn surface_needs_outline_clip(backend:Option<Backend>,vendor:&str,renderer:&str)->bool {
     if matches!(backend,Some(Backend::Dx12|Backend::Vulkan)){return true;}
     if renderer.to_ascii_lowercase().contains("radeon"){return true;}
@@ -698,14 +699,13 @@ impl Window {
         if !hook.is_invalid(){FG_CONTEXT.set(Some(cc.egui_ctx.clone()));}
         // 区域用哨兵值：首帧（包括启动即隐藏的空区域）也必须真正调用 SetWindowRgn，
         // 否则整块透明画布会挡住下层程序的点击。
-        let backend: Option<Backend> = None;
         let (vendor,renderer)=cc.gl.as_ref().map(|gl|{
             use eframe::glow::HasContext;
             unsafe{(gl.get_parameter_string(eframe::glow::VENDOR),gl.get_parameter_string(eframe::glow::RENDERER))}
         }).unwrap_or_default();
         // 本机验证用：DAOZAI_OUTLINE_TEST=alpha 按 AMD 等路径处理；=opaque 再假装读回的画面没有透明通道。
-        let opaque_surface=!direct_composition && (surface_needs_outline_clip(backend,&vendor,&renderer) || outline_test().is_some());
-        if opaque_surface{glass_diagnostic(&format!("渲染兼容：{vendor} {renderer} {backend:?}，不直接信任系统透明合成，首帧前先按轮廓裁剪"));}
+        // D3D11/DComp 有逐像素 alpha，不需要旧 wgpu 时代的轮廓裁剪兜底。
+        let opaque_surface=false;
         // 收紧外框只走 OpenGL 前缓冲读回；GPU 材质的透明交换链不收紧。
         let crop=Crop{supported:cc.gl.is_some() && !opaque_surface && !direct_composition,gl:cc.gl.clone(),..Default::default()};
         watch_drag(hwnd,cc.egui_ctx.clone(),Arc::clone(&crop.drag_wake));

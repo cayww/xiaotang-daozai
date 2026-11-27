@@ -1270,7 +1270,7 @@ pub(crate) fn settings_segmented<T:PartialEq+Copy>(ui:&mut egui::Ui,value:&mut T
                     let button=egui::Button::new(text)
                         .fill(if selected{settings_color(ctx,Color32::from_rgb(72,72,76),Color32::WHITE)}else{Color32::TRANSPARENT})
                         .stroke(egui::Stroke::NONE).corner_radius(6.0);
-                    let width=item_w.max(ctx.fonts(|f|f.layout_no_wrap(label.to_string(),egui::FontId::proportional(12.0),Color32::WHITE).size().x)+20.0);
+                    let width=item_w.max(ctx.fonts_mut(|f|f.layout_no_wrap(label.to_string(),egui::FontId::proportional(12.0),Color32::WHITE).size().x)+20.0);
                     // 选中项浮起一点：浅色模式白底加淡阴影，深色模式更亮的底色加阴影。
                     let clicked=if selected {
                         egui::Frame::new().corner_radius(6.0).shadow(egui::Shadow{offset:[0,1],blur:4,spread:0,color:Color32::from_black_alpha(if ui.visuals().dark_mode{90}else{38})})
@@ -2900,7 +2900,7 @@ fn support_code_image(bytes:&[u8],crop:[f32;3],pixels:u32)->egui::ColorImage {
 fn support_codes_are_cropped_small_and_released_when_hidden(){
     for (bytes,crop) in [(include_bytes!("../assets/support/support-wechat-original.jpg").as_slice(),[330.0,370.0,600.0]),(include_bytes!("../assets/support/support-alipay-original.jpg").as_slice(),[200.0,660.0,860.0])] {
         let image=support_code_image(bytes,crop,360);
-        assert_eq!(image.size,[360,360]);
+        assert_eq!(image.size(),[360,360]);
         assert!(image.pixels.len()*4<=600*1024,"每张收款码贴图应小于 0.6MB");
         // 裁剪结果应是二维码本身：同时含有大量深色与浅色像素。
         let dark=image.pixels.iter().filter(|p|p.r()<80).count() as f32/image.pixels.len() as f32;
