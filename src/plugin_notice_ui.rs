@@ -363,7 +363,7 @@ fn action_label(notice: &Completion, status: bool) -> &str {
     notice.action_label.as_deref().unwrap_or(if status { "执行操作" } else if notice.title.is_some() { "打开" } else { "回会话" })
 }
 
-fn button(c: &Card, x: f32, y: f32, width: f32, text: &str, id: impl std::hash::Hash) -> bool {
+fn button(c: &Card, x: f32, y: f32, width: f32, text: &str, id: impl std::hash::Hash + std::fmt::Debug) -> bool {
     let hit = c.hit(x, y, width, 24.0, id);
     let (hover, press) = c.hover_t(&hit);
     let inner = c.scaled(x + width / 2.0, y + 12.0, 1.0 - 0.05 * press);

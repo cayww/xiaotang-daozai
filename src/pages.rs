@@ -50,7 +50,7 @@ impl App {
         let art_size=if with_lyrics {44.0}else{62.0};
         let art_y=if with_lyrics {23.0}else{13.0};
         if let Some((image,texture))=&self.music_artwork {
-            let [w,h]=image.size;
+            let [w,h]=image.size();
             let (uw,vh)=if w>h {(h as f32/w as f32,1.0)}else{(1.0,w as f32/h as f32)};
             let uv=Rect::from_center_size(Pos2::new(0.5,0.5),egui::vec2(uw,vh));
             c.painter.add(egui::epaint::RectShape::filled(c.rect(44.0,art_y,art_size,art_size),10.0*c.s,Color32::WHITE).with_texture(texture.id(),uv));
@@ -1290,7 +1290,7 @@ impl App {
                 if hit.clicked()&&!acted{self.mail_open(&raw);}
             }
         });
-        if c.live {self.content_scroll=Some((scroll.id,scroll.state.offset.y));}
+        if c.live {self.content_scroll=Some((scroll.id,scroll.state.offset().y));}
     }
 
     /// 岛内邮件详情可滚动，也可以进入独立窗口阅读全文。
@@ -1354,7 +1354,7 @@ impl App {
             }
         });
 
-        if c.live {self.content_scroll=Some((scroll.id,scroll.state.offset.y));}
+        if c.live {self.content_scroll=Some((scroll.id,scroll.state.offset().y));}
         if !self.mail.manage.message.is_empty(){
             c.text(46.0,229.0,&c.fit(&self.mail.manage.message,8.0,W::Regular,130.0),8.0,W::Regular,theme::GRAY,H::Left);
             c.hit(44.0,219.0,132.0,15.0,"mail-detail-status").on_hover_text(&self.mail.manage.message);

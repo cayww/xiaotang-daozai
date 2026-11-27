@@ -1026,13 +1026,20 @@ pub struct App {
     pub(crate) resident_power: (Option<u8>,bool),
 }
 
-impl App {
+impl App {    /// 控件 GPU 玻璃是否可用（D3D11 feature + 液态皮肤展开到位）。
+    pub(crate) fn ctl_glass_ready(&self)->bool {
+        #[cfg(feature="d3d11-glass")]
+        { self.progress()>=0.985 }
+        #[cfg(not(feature="d3d11-glass"))]
+        { false }
+    }
+
     pub fn new(ctx: &egui::Context, opts: Options) -> Self {
         theme::load_fonts(ctx);
         egui_extras::install_image_loaders(ctx);
         ctx.set_theme(egui::ThemePreference::Dark);
         ctx.set_visuals(egui::Visuals::dark());
-        ctx.style_mut(|s| {
+        ctx.all_styles_mut(|s| {
             s.interaction.selectable_labels = false;
             s.visuals.text_cursor.stroke = egui::Stroke::new(1.5_f32, theme::BLUE);
             s.visuals.selection.bg_fill = theme::alpha_blue(0.45);
@@ -2007,7 +2014,7 @@ impl App {
     }
 
     pub fn foreground_changed(&mut self,ctx:&egui::Context) {
-        if ctx.viewport(|viewport|viewport.ime_owns_keys) {return;}
+        // IME 输入占用判断在 0.37 已移除，交由上层焦点逻辑处理。
         self.hover_lock=!self.hold_open;
         if self.adding && self.buf.trim().is_empty(){self.cancel_edit();}
     }
@@ -2401,7 +2408,7 @@ impl App {
             else if self.island_lyrics_active() {layout.x[bar::PET]=Some(60.0-self.lyric_bar_width()/2.0);}
         }
         let centered=!self.island_lyrics_active() && (self.notice.is_none() || self.open);
-        self.resident.step(layout,dt,ctx.style().animation_time>0.0&&bar::animations_enabled(),centered);
+        self.resident.step(layout,dt,ctx.style_of(egui::Theme::Dark).animation_time>0.0&&bar::animations_enabled(),centered);
         if self.opts.fetch_lyrics {
             self.poll_lyrics();
         }
@@ -2422,7 +2429,7 @@ impl App {
         let (hovering_files, dropped) = ctx.input(|i| {
             (
                 self.settings.visible_pages[3] && !i.raw.hovered_files.is_empty(),
-                i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>(),
+                i.raw.dropped_files.iter().filter_map(|f| Some(f.path().to_path_buf())).collect::<Vec<_>>(),
             )
         });
         if !dropped.is_empty() && self.settings.visible_pages[3] {
@@ -2473,7 +2480,7 @@ impl App {
             self.music_volume_open=false;
         }
         #[cfg(feature="sdk-js")]
-        if self.plugin_form_focused && !ctx.viewport(|viewport|viewport.ime_owns_keys)
+        if self.plugin_form_focused && !ctx.input(|i|i.keyboard_enabled)
             && ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape))
         {
             ctx.memory_mut(|memory| {
@@ -2487,7 +2494,7 @@ impl App {
             }
         }
         if !plugin_notice_detail && (!self.is_editing() || self.todo_choosing) && page_hover && self.open && self.reveal > 0.95 {
-            let scroll = raw_scroll_y(ctx);
+            let scroll = raw_scroll_y(&ctx);
             let (left, right, esc) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Escape)));
             if esc { self.hover_lock = true; }
             if (left || right) && !self.todo_choosing {
@@ -2930,7 +2937,7 @@ impl App {
             || self.hover_since.is_some() && !self.open || self.leave_since.is_some() || page_transition;
         FrameOut {
             geometry_transitioning,
-            region: rel(floating_toast.into_iter().chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style().visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
+            region: rel(floating_toast.into_iter().chain(self.shelf_menu_rect.map(|r|r.union(r + ctx.style_of(egui::Theme::Dark).visuals.popup_shadow.margin()).expand(1.0 / ctx.pixels_per_point()))).fold(region,Rect::union).intersect(ui.max_rect())),
             glass: glass_region,
             blur: glass_skin && self.settings.glass_blur,
             #[cfg(all(windows, feature = "sdk-material"))]
@@ -3097,7 +3104,7 @@ impl App {
         let slot=self.unread_slot(height);
         let max_scroll=(n as f32-3.0).max(0.0)*slot;
         if max_scroll>0.0 && cursor.is_some_and(|p|rect.contains(p)) {
-            let delta=raw_scroll_y(ctx);
+            let delta=raw_scroll_y(&ctx);
             self.messenger_scroll-=delta*0.5;
         }
         self.messenger_scroll=self.messenger_scroll.clamp(0.0,max_scroll);
@@ -3711,7 +3718,7 @@ impl App {
             let left=local_cx-width/2.0;
             let center_y=BAR_H/2.0;
             if let Some((image,texture))=&self.music_artwork {
-                let [width,height]=image.size;
+                let [width,height]=image.size();
                 let uv_size=if width>height {egui::vec2(height as f32/width as f32,1.0)}else{egui::vec2(1.0,width as f32/height as f32)};
                 let uv=Rect::from_center_size(Pos2::new(0.5,0.5),uv_size);
                 c.painter.add(egui::epaint::RectShape::filled(c.rect(left+12.0,center_y-10.0,20.0,20.0),5.0*c.s,Color32::WHITE).with_texture(texture.id(),uv));
@@ -4224,7 +4231,7 @@ impl App {
             5 => self.page_mail(c, env, cmds),
             6 => self.page_quota(c,&actions),
             PERFORMANCE_PAGE => self.page_performance(c),
-            8 => self.page_weather(c,&actions,env,cmds),
+            8 => self.page_weather(c,env,cmds),
             BLUETOOTH_PAGE => self.page_wireless(c,env),
             CALENDAR_PAGE => self.page_calendar(c,header,env),
             _ => self.page_settings(c),
@@ -4597,7 +4604,7 @@ impl App {
         let mut buf = std::mem::take(&mut self.buf);
         let te = egui::TextEdit::singleline(&mut buf)
             .id(egui::Id::new("todo-input"))
-            .frame(false)
+            .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
             .text_color(theme::WHITE)
             .font(theme::font(size::BODY, W::Regular))
@@ -4607,7 +4614,7 @@ impl App {
         let first_focus=!self.todo_input_focused;
         self.buf=buf;
         let lost_window=ui.input(|i|i.events.iter().any(|event|matches!(event,egui::Event::WindowFocused(false))));
-        if !first_focus && !ui.ctx().viewport(|viewport|viewport.ime_owns_keys) && self.adding && self.buf.trim().is_empty() && (resp.clicked_elsewhere() || lost_window) {
+        if !first_focus && true && self.adding && self.buf.trim().is_empty() && (resp.clicked_elsewhere() || lost_window) {
             resp.surrender_focus();
             self.cancel_edit();
             return;
