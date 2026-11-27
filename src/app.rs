@@ -59,6 +59,24 @@ pub const PILL_GAP: f32 = 6.0;
 
 /// 胶囊的柔和投影：四周都有，多层叠加近似高斯。
 /// 圆角矩形一圈轮廓点（顺时针、首尾闭合），用于沿胶囊外形逐段着色。
+/// egui 0.37 移除了 raw_scroll_delta；从本帧 MouseWheel 事件还原等价的 Y 增量。
+pub(crate) fn raw_scroll_y(ctx: &egui::Context) -> f32 {
+    ctx.input(|i| {
+        i.events.iter().filter_map(|e| match e {
+            egui::Event::MouseWheel { unit, delta, modifiers, .. } => {
+                let mut d = match unit {
+                    egui::MouseWheelUnit::Point => *delta,
+                    egui::MouseWheelUnit::Line => 8.0 * *delta,
+                    egui::MouseWheelUnit::Page => i.viewport_rect().height() * *delta,
+                };
+                if modifiers.shift { d = egui::vec2(d.x + d.y, 0.0); }
+                Some(d.y)
+            }
+            _ => None,
+        }).sum()
+    })
+}
+
 fn round_rect_points(r:Rect,radius:f32)->Vec<Pos2>{
     let radius=radius.min(r.width().min(r.height())*0.5).max(0.0);
     let corners=[
@@ -2469,7 +2487,8 @@ impl App {
             }
         }
         if !plugin_notice_detail && (!self.is_editing() || self.todo_choosing) && page_hover && self.open && self.reveal > 0.95 {
-            let (scroll, left, right, esc) = ctx.input(|i| (i.raw_scroll_delta.y, i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Escape)));
+            let scroll = raw_scroll_y(ctx);
+            let (left, right, esc) = ctx.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Escape)));
             if esc { self.hover_lock = true; }
             if (left || right) && !self.todo_choosing {
                 self.wheel_delta=0.0;
@@ -2528,7 +2547,7 @@ impl App {
                             self.navigate_page(next);
                             self.wheel_page_at=self.t;
                         }
-                        ctx.input_mut(|i|{i.raw_scroll_delta=Vec2::ZERO;i.smooth_scroll_delta=Vec2::ZERO;});
+                        ctx.input_mut(|i|{i.smooth_scroll_delta=Vec2::ZERO;});
                     }
                 }
             }
@@ -3078,7 +3097,7 @@ impl App {
         let slot=self.unread_slot(height);
         let max_scroll=(n as f32-3.0).max(0.0)*slot;
         if max_scroll>0.0 && cursor.is_some_and(|p|rect.contains(p)) {
-            let delta=ctx.input(|i|i.raw_scroll_delta.y);
+            let delta=raw_scroll_y(ctx);
             self.messenger_scroll-=delta*0.5;
         }
         self.messenger_scroll=self.messenger_scroll.clamp(0.0,max_scroll);

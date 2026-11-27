@@ -728,7 +728,7 @@ impl App {
                 want = Some((((x - HUD_TRACK_X) / HUD_TRACK_W) * 100.0).clamp(0.0, 100.0).round() as u32);
             }
         } else if nc.live && track.hovered() {
-            let dy = nc.ui.ctx().input(|i| i.raw_scroll_delta.y);
+            let dy = crate::app::raw_scroll_y(nc.ui.ctx());
             if dy.abs() > 0.5 {
                 want = Some(((v as f32 + (dy / 120.0) * 4.0).clamp(0.0, 100.0)).round() as u32);
             }
@@ -1863,7 +1863,7 @@ impl App {
                 self.settings_tab = SETTINGS_TAB_PLUGINS;
                 self.settings_plugin = None;
             }
-            egui::SidePanel::left("settings-sidebar").resizable(false).exact_width(180.0).frame(egui::Frame::new().fill(settings_color(ctx,Color32::from_rgb(29,29,32),Color32::from_rgb(237,239,243))).stroke(egui::Stroke::NONE).inner_margin(egui::Margin::symmetric(10,12))).show(ctx,|ui|{
+            egui::Panel::left("settings-sidebar").resizable(false).exact_width(180.0).frame(egui::Frame::new().fill(settings_color(ctx,Color32::from_rgb(29,29,32),Color32::from_rgb(237,239,243))).stroke(egui::Stroke::NONE).inner_margin(egui::Margin::symmetric(10,12))).show(ctx,|ui|{
                 ui.add_space(2.0);
                 let per=(ui.available_height()-80.0)/(SETTINGS_GROUPS.len()+plugin_pages.len()) as f32;
                 let row_h=(per-6.0).clamp(20.0,32.0);

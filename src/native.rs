@@ -178,8 +178,6 @@ fn watch_drag(hwnd:HWND,ctx:eframe::egui::Context,wake:Arc<Mutex<PointerWake>>){
 
 // 图形上下文和原生样式就绪后重新启用逐像素合成；不能只依赖创建 HWND 时的请求。
 fn enable_alpha_composition(hwnd:HWND)->windows::core::Result<()> {
-    #[cfg(feature = "sdk-material")]
-    if eframe::egui_wgpu::winit::direct_composition_active(hwnd.0 as isize) {return Ok(());}
     use windows::Win32::Graphics::Dwm::{DwmEnableBlurBehindWindow,DWM_BLURBEHIND,DWM_BB_ENABLE,DWM_BB_BLURREGION};
     unsafe {
         let region=CreateRectRgn(0,0,-1,-1);
@@ -448,8 +446,11 @@ unsafe fn apply_style(hwnd: HWND, editing: bool, raise: bool) {
 /// 但同为 AMD，也有不少机器逐像素透明完全正常（#152 RX 5600、#114 AMD 核显）。所以这里只决定
 /// 「不直接信任系统合成」：画面改由分层窗口逐像素显示（见 `present_frame`），两类机器都不会有黑框，
 /// 边缘也保持抗锯齿；不再像 v0.6.63–0.6.64 那样直接用二值的窗口区域硬裁剪（圆角、肩部全是台阶）。
-fn surface_needs_outline_clip(backend:Option<eframe::wgpu::Backend>,vendor:&str,renderer:&str)->bool {
-    use eframe::wgpu::Backend;
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Backend { Dx12, Vulkan }
+
+fn surface_needs_outline_clip(backend:Option<Backend>,vendor:&str,renderer:&str)->bool {
     if matches!(backend,Some(Backend::Dx12|Backend::Vulkan)){return true;}
     if renderer.to_ascii_lowercase().contains("radeon"){return true;}
     [vendor,renderer].into_iter().any(|name|{
@@ -697,7 +698,7 @@ impl Window {
         if !hook.is_invalid(){FG_CONTEXT.set(Some(cc.egui_ctx.clone()));}
         // 区域用哨兵值：首帧（包括启动即隐藏的空区域）也必须真正调用 SetWindowRgn，
         // 否则整块透明画布会挡住下层程序的点击。
-        let backend=cc.wgpu_render_state.as_ref().map(|state|state.adapter.get_info().backend);
+        let backend: Option<Backend> = None;
         let (vendor,renderer)=cc.gl.as_ref().map(|gl|{
             use eframe::glow::HasContext;
             unsafe{(gl.get_parameter_string(eframe::glow::VENDOR),gl.get_parameter_string(eframe::glow::RENDERER))}
@@ -709,7 +710,7 @@ impl Window {
         let crop=Crop{supported:cc.gl.is_some() && !opaque_surface && !direct_composition,gl:cc.gl.clone(),..Default::default()};
         watch_drag(hwnd,cc.egui_ctx.clone(),Arc::clone(&crop.drag_wake));
         let layering=if direct_composition {Layering::Unavailable}
-            else if backend==Some(eframe::wgpu::Backend::Dx12) {Layering::Starting(None)} else {Layering::Pending};
+            else {Layering::Pending};
         Some(Self { hwnd, capture_exclusion: capture::Exclusion::default(), crop, layering, region: (i32::MIN, 0, 0, 0), expanded: false, hook, page_wheel_hook:None, browser_state:(None,PollClock::default()), drag_capture:DragCapture::default(), glass:None, backdrop:None, blur:false, blur_unavailable:false, opaque_surface, outline:ShapeAlpha::default() })
     }
 
@@ -891,9 +892,7 @@ impl Window {
     pub fn opaque_surface(&self)->bool {self.opaque_surface}
 
     #[cfg(feature = "sdk-material")]
-    pub fn material_window(&self) -> Option<HWND> {
-        eframe::egui_wgpu::winit::direct_composition_active(self.hwnd.0 as isize).then_some(self.hwnd)
-    }
+    pub fn material_window(&self) -> Option<HWND> { None }
 
     /// 是否需要每帧读回画面交给分层窗口（兼容后端，且分层窗口仍可用）。
     pub fn wants_frames(&self)->bool {self.opaque_surface && !matches!(self.layering,Layering::Unavailable)}
@@ -1241,8 +1240,8 @@ mod tests {
         let _guard=NATIVE_STATE_LOCK.lock().unwrap_or_else(|e|e.into_inner());
         use windows::Win32::Graphics::Gdi::{GetWindowRgn,PtInRegion};
         for (backend,vendor,renderer) in [
-            (Some(eframe::wgpu::Backend::Dx12),"",""),
-            (Some(eframe::wgpu::Backend::Vulkan),"",""),
+            (Some(Backend::Dx12),"",""),
+            (Some(Backend::Vulkan),"",""),
             (None,"ATI Technologies Inc.","AMD Radeon RX 6750 GRE 12GB"),
             (None,"Advanced Micro Devices, Inc.","Radeon RX 7900 XT"),
         ] {for blur_unavailable in [true,false] {for ppp in [1.0,1.25,1.5,2.0] {unsafe {

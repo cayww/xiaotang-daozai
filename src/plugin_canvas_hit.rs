@@ -211,7 +211,7 @@ impl InputState {
             let dy = ctx.input_mut(|state| {
                 let dy = state.smooth_scroll_delta.y;
                 state.smooth_scroll_delta.y = 0.0;
-                state.raw_scroll_delta.y = 0.0;
+                state.smooth_scroll_delta.y = 0.0;
                 dy
             });
             if dy != 0.0 {
