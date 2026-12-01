@@ -433,10 +433,7 @@ impl ApplicationHandler<Wakeup> for DaozaiApp {
 
         // Shell 承载全部 app 状态与后台服务：suspend 时保留，resume 只重建窗口绑定。
         if self.shell.is_none() {
-            self.shell = Some(Shell::new_d3d11(ctx.clone(), hwnd, daozai::app::Options {
-                liquid_prefer_dgpu_boot: self.prefer_dgpu,
-                ..Default::default()
-            }));
+            self.shell = Some(Shell::new_d3d11(ctx.clone(), hwnd, daozai::app::Options::default()));
         } else if let Some(sh) = self.shell.as_mut() {
             sh.native = daozai::native::Window::new_d3d11(hwnd, ctx.clone());
             sh.placed = false;
