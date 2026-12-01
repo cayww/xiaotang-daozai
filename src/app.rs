@@ -2793,6 +2793,11 @@ impl App {
             if !self.open || self.page!=0 || self.media.title.is_empty(){self.fluid.set_seek(None,0.0);}
             self.fluid.advance(env.t,dt);
         }
+        // D3D11 自绘栈需要每帧通过 paint_body 发布岛体几何/控件透镜给 HLSL pass；
+        // 上游 D3D12 材质路径才由 !glassy() 跳过矢量本体。
+        #[cfg(feature="d3d11-glass")]
+        self.paint_body(&painter, body, flare, flare_h, radius, feather);
+        #[cfg(not(feature="d3d11-glass"))]
         if !self.glassy() { self.paint_body(&painter, body, flare, flare_h, radius, feather); }
         #[cfg(all(windows, feature = "sdk-material"))]
         let material_layer = env.material_active.then(|| {
