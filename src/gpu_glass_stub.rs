@@ -9,7 +9,7 @@
 
 use eframe::egui::Rect;
 
-pub const MAX_CTL: usize = 13;
+pub const MAX_CTL: usize = 32;
 
 #[derive(Clone, Copy)]
 pub struct Ctl {
@@ -17,11 +17,14 @@ pub struct Ctl {
     pub radius: f32,
     pub mag: f32,
     pub refract: f32,
-    /// 材质样式: 0=普通, 1=分栏容器(暗), 2=分栏指示器(亮)。传给 shader 做层次区分。
+    /// 材质样式: 0=普通, 1=分栏容器(暗), 2=分栏指示器(亮),
+    /// 3=喝水按钮(蓝透玻璃), 4=起身按钮(绿透玻璃)。传给 shader 做层次区分。
     pub style: u8,
+    /// 透镜透明度。翻页旧页用它跟随淡出；常驻控件恒为 1。
+    pub alpha: f32,
 }
 impl Ctl {
-    const fn none() -> Self { Self { rect: Rect::ZERO, radius: 0.0, mag: 1.0, refract: 1.0, style: 0 } }
+    const fn none() -> Self { Self { rect: Rect::ZERO, radius: 0.0, mag: 1.0, refract: 1.0, style: 0, alpha: 0.0 } }
 }
 impl Default for Ctl {
     fn default() -> Self { Self::none() }
@@ -90,6 +93,15 @@ pub fn background_luma() -> f32 {
     // wgc::theme_luma() 启动时被壁纸锚值 seed，之后由 D3D11 采样实时更新。
     crate::wgc::theme_luma()
 }
+
+/// 感知亮度（OKLab L*）：深/浅材质按它判断，比 WCAG luma 更贴近「看起来多亮」。
+/// 文字对比度仍用 background_luma()/WCAG 校验，两者口径不要混。
+pub fn background_tone() -> f32 {
+    if let Some(v) = std::env::var("DAOZAI_LIQUID_FORCE_TONE").ok().and_then(|s| s.parse::<f32>().ok()) {
+        return v.clamp(0.0, 1.0);
+    }
+    crate::wgc::theme_tone()
+}
 pub fn seed_theme_luma(v: f32) {
     // 播种到 wgc 的实时亮度（app::new 里也直接调 wgc::seed_theme_luma，幂等）。
     crate::wgc::seed_theme_luma(v);
@@ -105,10 +117,7 @@ pub fn set_liquid_look(blur: f32, band: f32, edge: f32, op: f32) {
 }
 /// 高光跟随鼠标强度（0~1）→ HLSL `lightcfg.x`。
 ///
-/// 迁移到 D3D11 时漏接了这条线：`GlassUniforms.light_follow` 一直是初始的 0，
-/// 于是 shader 里 `follow = saturate(lightcfg.x) = 0`，`Ld` 恒为固定左上光
-/// `normalize(-0.45,-0.65)`——设置里的「高光跟随鼠标」滑杆怎么拖都没反应。
-/// app 每帧从 `settings.liquid_light_follow` 同步到这里。
+/// app 每帧从 `settings.liquid_light_mode` 同步到这里（0=左上角，1=整个边框）。
 pub fn set_light_follow(v: f32) {
     if let Ok(mut u) = UNIFORMS.lock() { u.light_follow = v.clamp(0.0, 1.0); }
 }

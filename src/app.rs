@@ -3530,12 +3530,12 @@ impl App {
                     for (x, r) in [(74.0, 15.0), (162.0, 15.0), (210.5, 15.0), (258.0, 15.0), (367.0, 15.0)] {
                         ctls.push(crate::gpu_glass::Ctl {
                             rect: Rect::from_center_size(egui::pos2(x, 118.0), egui::vec2(r * 2.0, r * 2.0)),
-                            radius: r, mag: 1.06, refract: (r / 70.0).clamp(0.3, 1.0), style: 0 });
+                            radius: r, mag: 1.06, refract: (r / 70.0).clamp(0.3, 1.0), style: 0, alpha: 1.0 });
                     }
                 }
                 ctls.push(crate::gpu_glass::Ctl {
                     rect: Rect::from_center_size(egui::pos2(394.0, 18.0), egui::vec2(26.0, 26.0)),
-                    radius: 13.0, mag: 1.06, refract: 0.3, style: 0 });
+                    radius: 13.0, mag: 1.06, refract: 0.3, style: 0, alpha: 1.0 });
                 crate::gpu_glass::set_controls(&ctls);
             } else {
                 crate::gpu_glass::set_active(false);

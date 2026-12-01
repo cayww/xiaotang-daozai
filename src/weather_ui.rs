@@ -387,6 +387,9 @@ fn weather_now(env: &Env) -> i64 {
 
 // ---------- 日照视图 ----------
 
+/// 返回胶囊固定 76 宽；把「箭头 + 文字」当一组居中，左右留白一致。
+fn back_capsule_left(text_w: f32) -> f32 { 34.0 + (76.0 - (8.5 + text_w)).max(0.0) / 2.0 }
+
 /// 日照视图：左侧倒计时，右侧太阳沿弧线滑到当前位置，底部 24 小时昼夜条。
 /// `slide` 为入场进度（0..1），太阳、亮轨与「现在」指针都随它从日出点出发。
 fn paint_sun_times(c: &Card, snapshot: &weather::Snapshot, now: i64, t: f32, slide: f32) {
@@ -396,10 +399,14 @@ fn paint_sun_times(c: &Card, snapshot: &weather::Snapshot, now: i64, t: f32, sli
     let rise = snapshot.sunrise.as_deref().unwrap_or("--:--");
     let set = snapshot.sunset.as_deref().unwrap_or("--:--");
 
-    // 顶部：返回胶囊 + 地点。
+    // 顶部：返回胶囊 + 地点。原来文字从 x=51 左对齐，CJK 只有约 40pt，
+    // 近 20pt 的空隙全堆在右边；现在按实际文字宽度整体居中。
+    let back = crate::tr!("返回天气", "Back to weather");
+    let back_tw = c.text_w(&back, 10.0, W::Regular);
+    let back_left = back_capsule_left(back_tw);
     c.fill(34.0, 37.0, 76.0, 19.0, 9.5, Color32::from_white_alpha(14));
-    c.path(&[(46.0, 42.5), (42.5, 46.5), (46.0, 50.5)], 1.4, theme::GRAY);
-    c.text(51.0, 50.5, crate::tr!("返回天气", "Back to weather"), 10.0, W::Regular, theme::GRAY, H::Left);
+    c.path(&[(back_left + 3.5, 42.5), (back_left, 46.5), (back_left + 3.5, 50.5)], 1.4, theme::GRAY);
+    c.text(back_left + 8.5, 50.5, &back, 10.0, W::Regular, theme::GRAY, H::Left);
     let place = c.fit(&snapshot.place, 10.0, W::Regular, 150.0);
     let place_w = c.text(384.0, 50.5, &place, 10.0, W::Regular, theme::GRAY, H::Right);
     location_glyph(c, 384.0 - place_w - 7.0, 46.0, theme::GRAY, Color32::BLACK);
@@ -1294,4 +1301,17 @@ pub(crate) fn city_option(ui: &mut egui::Ui, position: &weather::Position, chose
     text_painter.text(rect.min + egui::vec2(32.0, 15.0), egui::Align2::LEFT_CENTER, &position.label, egui::FontId::proportional(13.5), if chosen { accent } else { text });
     text_painter.text(rect.min + egui::vec2(32.0, 31.0), egui::Align2::LEFT_CENTER, &position.region, egui::FontId::proportional(11.0), weak);
     response
+}
+
+#[cfg(test)]
+mod back_capsule_tests {
+    use super::back_capsule_left;
+
+    #[test]
+    fn back_capsule_centers_arrow_and_text_as_one_group() {
+        let left = back_capsule_left(40.0);
+        let right_margin = 34.0 + 76.0 - (left + 8.5 + 40.0);
+        assert!((left - 34.0 - right_margin).abs() < 0.001, "左右留白应一致");
+        assert!(back_capsule_left(120.0) >= 34.0, "超长文字不应把胶囊推到左边之外");
+    }
 }

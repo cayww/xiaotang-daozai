@@ -8,3 +8,4 @@ mod texture;
 pub mod wgc_capture;
 #[cfg(windows)]
 pub mod runtime;
+pub mod material;

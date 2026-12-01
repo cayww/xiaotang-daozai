@@ -193,13 +193,20 @@ pub(crate) const ALL_DEVICE_KINDS:[crate::bt::DeviceKind;24]={
 pub(crate) fn device_icon(c: &Card, kind: crate::bt::DeviceKind, x: f32, y: f32, size: f32) {
     device_icon_tinted(c,kind,x,y,size,Color32::WHITE);
 }
+/// SVG 纹理缓存键是 (uri, texture_options, size hint)。动画期图标尺寸随弹簧连续变化，
+/// 旧写法把当前像素宽度拼进 URI、又按当前 rect 设置 size hint，等于每帧新建纹理：
+/// Pending 帧不画，表现为图标一闪一闪。固定 64 设备像素光栅化，绘制时按实际 rect 缩放。
+fn device_icon_raster_size(ppp: f32) -> egui::Vec2 { egui::vec2(64.0 / ppp.max(0.1), 64.0 / ppp.max(0.1)) }
+
 pub(crate) fn device_icon_tinted(c: &Card, kind: crate::bt::DeviceKind, x: f32, y: f32, size: f32, tint: Color32) {
     let icon=device_icon_source(kind);
     let rect=c.rect(x,y,size,size);
     let egui::ImageSource::Bytes{uri,bytes}=icon else{return};
-    let pixels=(rect.width()*c.ui.ctx().pixels_per_point()).ceil() as u32;
-    let icon=egui::Image::from_bytes(format!("{uri}/{pixels}.svg"),bytes);
-    if let Ok(egui::load::TexturePoll::Ready { texture })=icon.fit_to_exact_size(rect.size()).load_for_size(c.ui.ctx(),rect.size()) {
+    let raster_size=device_icon_raster_size(c.ui.ctx().pixels_per_point());
+    let icon=egui::Image::from_bytes(uri.clone(),bytes)
+        .fit_to_exact_size(raster_size)
+        .texture_options(egui::TextureOptions::LINEAR);
+    if let Ok(egui::load::TexturePoll::Ready { texture })=icon.load_for_size(c.ui.ctx(),raster_size) {
         crate::skin_paint::mark_monochrome(texture.id);
         c.painter.image(texture.id,rect,Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),tint);
     }
@@ -1033,6 +1040,16 @@ mod tests {
         assert_eq!(bluetooth_notice_content("已断开连接"),("蓝牙设备","已断开",None));
         assert_eq!(bluetooth_notice_content("青龙键盘 · 已断开"),("青龙键盘","已断开",None));
         assert_eq!(bluetooth_notice_content("耳机 · 电量 101%"),("耳机 · 电量 101%","已连接",None));
+    }
+
+    #[test]
+    fn device_icon_raster_key_is_stable_during_animation() {
+        let a = super::device_icon_raster_size(1.0);
+        let b = super::device_icon_raster_size(1.5);
+        assert!((a.x - a.y).abs() < 0.001, "光栅尺寸应保持正方形");
+        assert!((a.x * 1.0 - b.x * 1.5).abs() < 0.001, "不同缩放下应对应同一张 64px 纹理");
+        let egui::ImageSource::Bytes { uri, .. } = device_icon_source(crate::bt::DeviceKind::Headphones) else { panic!() };
+        assert!(!uri.contains('/'), "纹理键不能把动画期尺寸拼进 URI");
     }
 
     #[test]
