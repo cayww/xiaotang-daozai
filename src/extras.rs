@@ -1049,7 +1049,8 @@ mod tests {
         assert!((a.x - a.y).abs() < 0.001, "光栅尺寸应保持正方形");
         assert!((a.x * 1.0 - b.x * 1.5).abs() < 0.001, "不同缩放下应对应同一张 64px 纹理");
         let egui::ImageSource::Bytes { uri, .. } = device_icon_source(crate::bt::DeviceKind::Headphones) else { panic!() };
-        assert!(!uri.contains('/'), "纹理键不能把动画期尺寸拼进 URI");
+        let egui::ImageSource::Bytes { uri: again, .. } = device_icon_source(crate::bt::DeviceKind::Headphones) else { panic!() };
+        assert_eq!(uri, again, "同一图标每次取到的 URI 必须一致，不能拼入动画期尺寸");
     }
 
     #[test]

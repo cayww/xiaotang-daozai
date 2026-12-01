@@ -3419,19 +3419,19 @@ impl App {
 
     pub(crate) fn glassy(&self) -> bool {
         #[cfg(feature="d3d11-glass")]
-        { return self.settings.skin == model::Skin::Liquid; }
-        #[cfg(all(windows, feature = "sdk-material"))]
+        { self.settings.skin == model::Skin::Liquid }
+        #[cfg(all(not(feature="d3d11-glass"), windows, feature = "sdk-material"))]
         { self.material_appearance.glass_foreground }
-        #[cfg(not(all(windows, feature = "sdk-material")))]
+        #[cfg(all(not(feature="d3d11-glass"), not(all(windows, feature = "sdk-material"))))]
         { false }
     }
 
     pub(crate) fn glass_controls_ready(&self) -> bool {
         #[cfg(feature="d3d11-glass")]
-        { return self.glassy() && !self.calendar.draft.is_some() && self.open && self.progress() >= 0.985; }
-        #[cfg(all(windows, feature = "sdk-material"))]
+        { self.glassy() && !self.calendar.draft.is_some() && self.open && self.progress() >= 0.985 }
+        #[cfg(all(not(feature="d3d11-glass"), windows, feature = "sdk-material"))]
         { self.glassy() && self.material_appearance.controls && self.material_appearance.ready && self.open && self.reveal >= 0.6 && self.progress() >= 0.985 }
-        #[cfg(not(all(windows, feature = "sdk-material")))]
+        #[cfg(all(not(feature="d3d11-glass"), not(all(windows, feature = "sdk-material"))))]
         { false }
     }
 

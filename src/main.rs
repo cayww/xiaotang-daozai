@@ -318,7 +318,7 @@ impl Shell {
         #[cfg(windows)] eframe::set_root_viewport_scale(app.settings.island_scale());
         #[cfg(windows)]
         let native = {
-            let mut window = daozai::native::Window::from_cc(cc);
+            let mut window = daozai::native::Window::new(cc);
             #[cfg(feature = "sdk-material")]
             let material_window = window.as_ref().and_then(daozai::native::Window::material_window).is_some();
             #[cfg(not(feature = "sdk-material"))]
@@ -641,7 +641,7 @@ impl Shell {
         #[cfg(windows)]
         thread_local!{static AFTER_INTERACTIVE_CAPTURE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
         #[cfg(windows)]
-        if let Some(start)=interactive_frame_start_for_draw() {
+        if let Some(start)=frame.as_ref().and_then(|f| f.interactive_frame_start).or_else(interactive_frame_start_for_draw) {
             self.frame_at=start;
             AFTER_INTERACTIVE_CAPTURE.set(true);
         } else if AFTER_INTERACTIVE_CAPTURE.replace(false) {
@@ -980,7 +980,7 @@ impl Shell {
 
         #[cfg(windows)]
         if let Some(native) = &mut self.native {
-            native.begin_crop_frame(d3d11_front_ready_for_draw());
+            native.begin_crop_frame(frame.as_ref().is_some_and(|f| f.root_gl_front_ready) || d3d11_front_ready_for_draw());
             // 兼容渲染：读回的画面交给分层窗口，边缘保留抗锯齿。画面变化（或有其他输入）时才请求下一次读回，
             // 读回完成本身触发的那一帧若画面没变就停下，静止时不会一直空转。
             if native.wants_frames() {
@@ -1353,7 +1353,7 @@ impl Shell {
         #[cfg(windows)] // D3D11 栈在 winit_runner::scale_root_input 里换算岛体缩放。
         #[cfg(windows)]
         let native = {
-            let mut window = daozai::native::Window::new(hwnd, egui_ctx.clone());
+            let mut window = daozai::native::Window::new_d3d11(hwnd, egui_ctx.clone());
             #[cfg(all(feature = "sdk-material", not(feature = "d3d11-glass")))]
             let material_window = window.as_ref().and_then(daozai::native::Window::material_window).is_some();
             #[cfg(not(feature = "sdk-material"))]
@@ -1946,6 +1946,8 @@ fn run() -> eframe::Result<()> {
         return winit_runner::run(true)
             .map_err(|e| eframe::Error::AppCreation(Box::new(std::io::Error::other(e.to_string()))));
     }
+    #[cfg(not(feature="d3d11-glass"))]
+    {
     let viewport = egui::ViewportBuilder::default()
         .with_title("岛仔").with_icon(daozai::theme::app_icon())
         .with_inner_size([app::CANVAS_W, app::WIN_H])
@@ -1973,4 +1975,5 @@ fn run() -> eframe::Result<()> {
         }
         result
     })
+    }
 }

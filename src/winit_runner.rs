@@ -140,7 +140,7 @@ impl DaozaiApp {
                 if let Some(sh) = self.shell.as_mut() {
                     // native::Window 的 subclass / event hook / 拖放监听都按旧 HWND 注册，
                     // 换窗口后必须重绑定；Drop 会摘掉旧 hook。
-                    sh.native = daozai::native::Window::new(hwnd, ctx.clone());
+                    sh.native = daozai::native::Window::new_d3d11(hwnd, ctx.clone());
                     sh.placed = false; // 新窗口要重新按目标屏幕定位
                 }
                 self.clear_viewport_state();
@@ -438,7 +438,7 @@ impl ApplicationHandler<Wakeup> for DaozaiApp {
                 ..Default::default()
             }));
         } else if let Some(sh) = self.shell.as_mut() {
-            sh.native = daozai::native::Window::new(hwnd, ctx.clone());
+            sh.native = daozai::native::Window::new_d3d11(hwnd, ctx.clone());
             sh.placed = false;
         }
         // 旧子窗口的 PlainWindow 绑在已销毁的 device 上，必须整体重来。

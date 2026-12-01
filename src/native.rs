@@ -709,7 +709,7 @@ impl Window {
 
     #[cfg(feature="d3d11-glass")]
     /// D3D11 栈直接传 HWND + egui Context（不再经由 eframe CreationContext）。
-    pub fn new(hwnd: windows::Win32::Foundation::HWND, egui_ctx: egui::Context) -> Option<Self> {
+    pub fn new_d3d11(hwnd: windows::Win32::Foundation::HWND, egui_ctx: egui::Context) -> Option<Self> {
         let hook = unsafe {
             apply_style(hwnd, false, false);
             let _ = enable_alpha_composition(hwnd);
@@ -753,7 +753,7 @@ impl Window {
         })
     }
 
-    pub fn from_cc(cc: &eframe::CreationContext<'_>) -> Option<Self> {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Option<Self> {
         let RawWindowHandle::Win32(handle) = cc.window_handle().ok()?.as_raw() else { return None };
         let hwnd = HWND(handle.hwnd.get() as *mut _);
         #[cfg(feature = "sdk-material")]
