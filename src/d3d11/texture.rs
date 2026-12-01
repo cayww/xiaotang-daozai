@@ -115,7 +115,7 @@ impl TexturePool {
     pub fn update(
         &mut self,
         ctx: &ID3D11DeviceContext,
-        delta: TexturesDelta,
+        mut delta: TexturesDelta,
     ) -> Result<()> {
         // TexturesDelta implements Drop in egui 0.37: borrow its fields instead of moving them.
         for (tid, deltas) in &delta.set {
@@ -155,6 +155,8 @@ impl TexturePool {
                 self.pool.remove(tid);
             }
         }
+        // egui 0.37: TexturesDelta::drop 断言所有增量已应用。
+        delta.clear();
         Ok(())
     }
 

@@ -12,6 +12,31 @@ use eframe::egui;
 use std::collections::{BTreeSet, VecDeque};
 use url::{Host, Url};
 
+// This surface is constrained by the painted island (including bottom/side placement),
+// never by the transparent native viewport.
+fn draw_island_prompt<R>(card: &Card, id: &str, contents: impl FnOnce(&mut egui::Ui, f32) -> R) -> Option<R> {
+    let clip = card.painter.clip_rect();
+    if clip.width() < 170.0 || clip.height() < 126.0 {
+        return None;
+    }
+    let min = card.to_local(clip.min);
+    let max = card.to_local(clip.max);
+    card.fill(min.x, min.y, max.x - min.x, max.y - min.y, 12.0, egui::Color32::from_black_alpha(180));
+    let size = egui::vec2((clip.width() - 20.0).min(310.0), (clip.height() - 16.0).min(189.0));
+    let bounds = egui::Rect::from_center_size(clip.center(), size);
+    Some(egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Foreground)
+        .fixed_pos(bounds.min)
+        .constrain_to(bounds)
+        .show(card.ui.ctx(), |ui| {
+            ui.set_clip_rect(bounds);
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width(bounds.width() - 22.0);
+                contents(ui, bounds.height())
+            }).inner
+        }).inner)
+}
+
 fn apply_multiline_draft(status: &mut PluginStatus, form: &Values) {
     for field in status.fields.iter_mut().filter(|field| field.multiline) {
         if let Some(value) = form.get(&field.key) {
@@ -20,10 +45,14 @@ fn apply_multiline_draft(status: &mut PluginStatus, form: &Values) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(super) enum EventName {
     #[serde(rename = "focus.finished")]
     FocusFinished,
+    #[serde(rename = "device.use")]
+    DeviceUse,
+    #[serde(rename = "keyboard.key")]
+    KeyboardKey,
 }
 
 #[derive(Clone, Serialize)]
@@ -53,10 +82,24 @@ impl FocusFinished {
 pub(super) enum Call {
     Refresh,
     Action { id: String, form: Values },
+    Interaction { id: String, form: Values, outcome: InteractionOutcome },
     Event(FocusFinished),
+    HostEvent(EventName, Value),
 }
 
 impl Call {
+    #[cfg(windows)]
+    pub(super) fn can_request_host_launch(&self) -> bool {
+        matches!(self, Self::Action { .. })
+    }
+
+    pub(super) fn host_event_id(&self, name: EventName) -> Option<&str> {
+        match self {
+            Self::HostEvent(event, payload) if *event == name => payload["id"].as_str(),
+            _ => None,
+        }
+    }
+
     pub(super) fn prepare(self, input: &mut Value) -> &'static str {
         match self {
             Self::Refresh => "JSON.stringify(refresh(__input))",
@@ -64,8 +107,17 @@ impl Call {
                 input["action"] = json!({ "id": id, "form": form });
                 "JSON.stringify(action(__input))"
             }
+            Self::Interaction { id, form, outcome } => {
+                input["action"] = json!({ "id": id, "form": form, "interaction": outcome });
+                "JSON.stringify(action(__input))"
+            }
             Self::Event(event) => {
                 input["event"] = json!(event);
+                "JSON.stringify(event(__input))"
+            }
+            Self::HostEvent(name, mut event) => {
+                event["name"] = json!(name);
+                input["event"] = event;
                 "JSON.stringify(event(__input))"
             }
         }
@@ -115,8 +167,36 @@ impl NoticeHistory {
     }
 }
 
+#[derive(Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(super) enum InteractionOutcome {
+    Confirm { button: String },
+    Cancel,
+    Timeout,
+}
+
+struct PluginPrompt {
+    plugin_id: String,
+    revision: u64,
+    action: String,
+    form: Values,
+    card: crate::plugin_status::StatusInteraction,
+    opened_at_ui_time: f64,
+    created: std::time::Instant,
+}
+
+struct BrowserLinkRequest {
+    plugin_id: String,
+    revision: u64,
+    url: Url,
+    opened_at_ui_time: f64,
+    created: std::time::Instant,
+}
+
 #[derive(Default)]
 pub(super) struct InteractionState {
+    browser_link: Option<BrowserLinkRequest>,
+    prompt: Option<PluginPrompt>,
     pub(super) revision: u64,
     pub(super) forms: BTreeMap<String, Values>,
     pub(super) notices: BTreeMap<String, ScriptNotice>,
@@ -125,6 +205,11 @@ pub(super) struct InteractionState {
 }
 
 impl InteractionState {
+    pub(super) fn holds_page(&self, id: &str) -> bool {
+        self.browser_link.as_ref().is_some_and(|request| request.plugin_id == id)
+            || self.prompt.as_ref().is_some_and(|prompt| prompt.plugin_id == id)
+    }
+
     pub(super) fn has_call(&self, id: &str) -> bool {
         self.calls.contains_key(id)
     }
@@ -144,12 +229,24 @@ impl InteractionState {
         self.calls.remove(id);
         self.forms.remove(id);
         self.notices.remove(id);
+        if self.browser_link.as_ref().is_some_and(|request| request.plugin_id == id) {
+            self.browser_link = None;
+        }
+        if self.prompt.as_ref().is_some_and(|prompt| prompt.plugin_id == id) {
+            self.prompt = None;
+        }
     }
 
     pub(super) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.calls.retain(|id, _| keep(id));
         self.forms.retain(|id, _| keep(id));
         self.notices.retain(|id, _| keep(id));
+        if self.browser_link.as_ref().is_some_and(|request| !keep(&request.plugin_id)) {
+            self.browser_link = None;
+        }
+        if self.prompt.as_ref().is_some_and(|prompt| !keep(&prompt.plugin_id)) {
+            self.prompt = None;
+        }
     }
 }
 
@@ -160,12 +257,26 @@ impl Manifest {
             .any(|capability| capability == name)
     }
 
-    fn open_action_url(&self, raw: &str) -> Option<Url> {
-        // 打开链接沿用联网取数的域名白名单；只声明 hosts 的清单也可以用。
-        #[cfg(windows)]
-        let network = self.network.as_ref()?;
+    fn subscribes_to(&self, name: EventName) -> bool {
+        self.events.as_ref().is_some_and(|events| events.contains(&name))
+    }
+
+    pub(super) fn declares_device_use(&self) -> bool {
+        self.subscribes_to(EventName::DeviceUse)
+    }
+
+    // 只有已声明的精确域名可以跳过确认。新能力不授予 HTTP 读取权限。
+    fn open_action_url(&self, raw: &str) -> Option<(Url, bool)> {
+        #[cfg(not(windows))]
+        let _ = raw;
         #[cfg(not(windows))]
         return None;
+        #[cfg(windows)]
+        self.windows_action_url(raw)
+    }
+
+    #[cfg(windows)]
+    fn windows_action_url(&self, raw: &str) -> Option<(Url, bool)> {
         if raw.len() > 2048
             || raw.chars().any(|ch| ch.is_control() || ch == '\\')
             || !raw.get(..8)?.eq_ignore_ascii_case("https://")
@@ -179,12 +290,26 @@ impl Manifest {
         let Host::Domain(host) = url.host()? else {
             return None;
         };
-        (url.scheme() == "https"
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.port_or_known_default() == Some(443)
-            && network.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(host)))
-        .then_some(url)
+        if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
+            || url.port_or_known_default() != Some(443)
+        {
+            return None;
+        }
+        let listed = self.network.as_ref().is_some_and(|network| {
+            network.hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(host))
+        });
+        if listed {
+            return Some((url, false));
+        }
+
+        // 非白名单地址只能走用户确认。拒绝本机名、IP 字面量与非标准端口。
+        let domain = host.trim_end_matches('.');
+        (self.has_capability("browser.open")
+            && !raw.chars().any(char::is_whitespace)
+            && super::source_https::valid_host(domain)
+            && !domain.ends_with(".localhost")
+            && !domain.ends_with(".local"))
+        .then_some((url, true))
     }
 
     pub(super) fn check_action_links(&self, status: &PluginStatus) -> Result<()> {
@@ -192,7 +317,7 @@ impl Manifest {
             .chain(status.items.iter().filter_map(|item| item.open.as_deref()));
         for link in links {
             if self.open_action_url(link).is_none() {
-                return Err(fail("动作链接须为清单 network.hosts 中的 HTTPS 地址"));
+                return Err(fail("动作链接须为允许的 HTTPS 地址；未声明域名需要 browser.open"));
             }
         }
         Ok(())
@@ -206,7 +331,7 @@ impl Manifest {
                 }
                 if let Hit::Open(url) = hit {
                     if self.open_action_url(url).is_none() {
-                        return Err(fail("动作链接须为清单 network.hosts 中的 HTTPS 地址"));
+                        return Err(fail("动作链接须为允许的 HTTPS 地址；未声明域名需要 browser.open"));
                     }
                 }
             }
@@ -219,6 +344,10 @@ impl Manifest {
 }
 
 impl Record {
+    pub(super) fn subscribes_to(&self, name: EventName) -> bool {
+        self.package.as_ref().is_some_and(|package| package.manifest.subscribes_to(name))
+    }
+
     pub(super) fn owner_on(&self, tasks_on: bool, calendar_on: bool, quota_on: bool) -> bool {
         let Some(package) = &self.package else {
             return false;
@@ -237,6 +366,65 @@ impl Record {
 }
 
 impl LocalPlugins {
+    #[cfg(windows)]
+    pub(super) fn device_use_granted(&self, id: &str) -> bool {
+        self.records.get(id).is_some_and(|record| {
+            record.device_use_granted && record.subscribes_to(EventName::DeviceUse)
+        })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn set_device_use_grant(&mut self, id: &str, enabled: bool) -> Result<()> {
+        let mut record = self.installed(id)?;
+        if !record.subscribes_to(EventName::DeviceUse) {
+            return Err(fail("此插件未声明摄像头和麦克风的使用状态事件"));
+        }
+        if record.device_use_granted != enabled {
+            record.device_use_granted = enabled;
+            self.put(id, record)?;
+            self.forget_view(id);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn tick_device_use(&mut self, tasks_on: bool, calendar_on: bool, quota_on: bool) {
+        let subscribers = self.records.iter().filter_map(|(id, record)| {
+            (record.enabled && record.device_use_granted && record.subscribes_to(EventName::DeviceUse)
+                && record.owner_on(tasks_on, calendar_on, quota_on)).then(|| id.clone())
+        }).collect();
+        for (id, snapshot) in self.device_use.poll(subscribers) {
+            self.queue_host_event(&id, EventName::DeviceUse, snapshot);
+        }
+    }
+
+    pub(super) fn queue_host_event(&mut self, id: &str, name: EventName, event: Value) -> bool {
+        if !self.records.get(id).is_some_and(|record| record.enabled && record.subscribes_to(name)) {
+            return false;
+        }
+        #[cfg(windows)]
+        if name == EventName::DeviceUse && !self.device_use_granted(id) {
+            return false;
+        }
+        #[cfg(not(windows))]
+        if name == EventName::DeviceUse {
+            return false;
+        }
+        let queue = self.interactions.calls.entry(id.to_owned()).or_default();
+        if let Some(Call::HostEvent(_, waiting)) = queue.iter_mut().find(|call| {
+            matches!(call, Call::HostEvent(queued, _) if *queued == name)
+        }) {
+            let was_snapshot = name == EventName::DeviceUse && waiting["kind"] == "snapshot";
+            *waiting = event;
+            if was_snapshot && waiting["kind"] == "changed" {
+                waiting["kind"] = json!("snapshot");
+            }
+        } else {
+            queue.push_back(Call::HostEvent(name, event));
+        }
+        true
+    }
+
     pub(crate) fn focus_finished(
         &mut self,
         at: i64,
@@ -267,11 +455,7 @@ impl LocalPlugins {
         for (id, record) in &self.records {
             if record.enabled
                 && record.owner_on(tasks_on, calendar_on, quota_on)
-                && record
-                    .package
-                    .as_ref()
-                    .and_then(|package| package.manifest.events.as_ref())
-                    .is_some_and(|events| events.contains(&event.name))
+                && record.subscribes_to(event.name)
             {
                 self.interactions
                     .calls
@@ -282,7 +466,8 @@ impl LocalPlugins {
         }
     }
 
-    pub(crate) fn status_height(&self, id: &str) -> f32 {
+    pub(crate) fn status_height(&self, id: &str, native_page_dots: bool) -> f32 {
+        let minimum: f32 = if self.interactions.holds_page(id) { 185.0 } else { 0.0 };
         let layout = self.status_layout(id);
         let status = self.status_page(id).and_then(|(_, status, _)| status);
         let draft = status
@@ -301,12 +486,12 @@ impl LocalPlugins {
                 .get(id)
                 .and_then(|record| record.package.as_ref())
                 .is_some_and(|package| package.manifest.has_capability("action"));
-        plugin_status_ui::status_page_height(layout, status)
+        minimum.max(plugin_status_ui::status_page_height(layout, status, native_page_dots)
             + if default_controls {
                 plugin_status_ui::DEFAULT_FORM_HEIGHT + status.map_or(0.0, plugin_status_ui::extra_fields_height)
             } else {
                 0.0
-            }
+            })
     }
 
     pub(crate) fn draw_status_controls(
@@ -316,6 +501,14 @@ impl LocalPlugins {
         backdrop: plugin_status_ui::StatusBackdrop,
         privacy_blocked: bool,
     ) -> InteractionResponse {
+        if c.live && self.interactions.prompt.is_some() {
+            self.draw_plugin_prompt(c, id, privacy_blocked);
+            return InteractionResponse::default();
+        }
+        if c.live && self.interactions.browser_link.is_some() {
+            self.draw_browser_link_confirmation(c, id, privacy_blocked);
+            return InteractionResponse::default();
+        }
         let Some((_, status, health)) = self.status_page(id) else {
             return InteractionResponse::default();
         };
@@ -334,9 +527,10 @@ impl LocalPlugins {
                 revision,
                 allow_action: enabled,
                 interactive: card.live,
+                pinned_elapsed: None,
             };
-            live = crate::plugin_canvas_ui::draw_live_with_pet(card, id, canvas, area, theme, options, pet_sheets.clone(), |name| {
-                package.canvas_images.get(name)?.texture(ctx, name)
+            live = crate::plugin_canvas_ui::draw_live_with_pet(card, id, canvas, area, theme, options, pet_sheets.clone(), |name, pixels, fit| {
+                package.canvas_images.get(name)?.texture(ctx, name, pixels, fit)
             });
             if live.timed_out && !record.from_market {
                 let key = egui::Id::new(("plugin-canvas-budget-log", id));
@@ -382,14 +576,157 @@ impl LocalPlugins {
         response.canvas_animating = live.animating;
         response.canvas_scroll = live.scroll_area;
         response.canvas_repaint = live.repaint_after;
-        if let Some(action) = action.or_else(|| live.hit.map(ClickTarget::Canvas)) {
-            self.submit_action(c.ui.ctx(), id, revision, action);
+        if c.live && !privacy_blocked {
+            let ctx = c.ui.ctx();
+            if let Some(action) = action.or_else(|| live.hit.map(ClickTarget::Canvas)) {
+                self.submit_action(ctx, id, revision, action);
+                response.gained_focus |= self.island_prompt_pending();
+            }
         }
         response
     }
 
+    pub(crate) fn cancel_browser_link(&mut self) {
+        self.interactions.browser_link = None;
+    }
+
+    pub(crate) fn island_prompt_pending(&self) -> bool {
+        self.interactions.browser_link.is_some() || self.interactions.prompt.is_some()
+    }
+
+    pub(crate) fn expire_island_prompts(&mut self) {
+        let expired = |created: std::time::Instant| created.elapsed() >= std::time::Duration::from_secs(30);
+        if self.interactions.browser_link.as_ref().is_some_and(|request| expired(request.created)) {
+            self.cancel_browser_link();
+        }
+        if self.interactions.prompt.as_ref().is_some_and(|prompt| expired(prompt.created)) {
+            self.finish_plugin_prompt(InteractionOutcome::Timeout);
+        }
+    }
+
+    pub(crate) fn clear_island_prompts(&mut self) {
+        self.cancel_browser_link();
+        self.interactions.prompt = None;
+    }
+
+    fn finish_plugin_prompt(&mut self, outcome: InteractionOutcome) {
+        let Some(prompt) = self.interactions.prompt.take() else { return };
+        if !matches!(self.status.get(&prompt.plugin_id), Some(Ok((current, _))) if *current == prompt.revision)
+            || !matches!(self.status_page(&prompt.plugin_id), Some((_, Some(_), StatusHealth::Ready)))
+        {
+            return;
+        }
+        self.interactions.calls.entry(prompt.plugin_id).or_default()
+            .push_back(Call::Interaction { id: prompt.action, form: prompt.form, outcome });
+    }
+
+    fn draw_plugin_prompt(&mut self, card: &Card, id: &str, privacy_blocked: bool) {
+        let Some(prompt) = self.interactions.prompt.as_ref() else { return };
+        let ctx = card.ui.ctx();
+        if privacy_blocked || prompt.plugin_id != id
+            || !matches!(self.status.get(id), Some(Ok((current, _))) if *current == prompt.revision)
+            || !matches!(self.status_page(id), Some((_, Some(_), StatusHealth::Ready)))
+        {
+            self.interactions.prompt = None;
+            return;
+        }
+        let remaining = std::time::Duration::from_secs(30).saturating_sub(prompt.created.elapsed());
+        if remaining.is_zero() {
+            self.finish_plugin_prompt(InteractionOutcome::Timeout);
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.finish_plugin_prompt(InteractionOutcome::Cancel);
+            return;
+        }
+        ctx.request_repaint_after(remaining);
+        let can_choose = ctx.input(|input| input.time > prompt.opened_at_ui_time);
+        let outcome = draw_island_prompt(card, "plugin-island-interaction", |ui, height| {
+            ui.strong(crate::tr!("插件交互 · 不授予权限", "Plugin interaction · no permissions granted"));
+            egui::ScrollArea::vertical().max_height((height - 106.0).clamp(18.0, 72.0)).show(ui, |ui| {
+                ui.label(id);
+                ui.label(&prompt.card.title);
+                ui.label(&prompt.card.body);
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(can_choose, egui::Button::new(crate::tr!("取消", "Cancel"))).clicked() {
+                    return Some(InteractionOutcome::Cancel);
+                }
+                for button in &prompt.card.buttons {
+                    if ui.add_enabled(can_choose, egui::Button::new(&button.label)).clicked() {
+                        return Some(InteractionOutcome::Confirm { button: button.id.clone() });
+                    }
+                }
+                None
+            }).inner
+        }).flatten();
+        if let Some(outcome) = outcome {
+            self.finish_plugin_prompt(outcome);
+        }
+    }
+
+    fn draw_browser_link_confirmation(
+        &mut self, card: &Card, id: &str, privacy_blocked: bool,
+    ) {
+        let Some(request) = self.interactions.browser_link.as_ref() else { return };
+        let ctx = card.ui.ctx();
+        let revision = request.revision;
+        let remaining = std::time::Duration::from_secs(30).saturating_sub(request.created.elapsed());
+        if privacy_blocked || request.plugin_id != id || remaining.is_zero()
+            || !matches!(self.status.get(id), Some(Ok((current, _))) if *current == revision)
+            || !matches!(self.status_page(id), Some((_, Some(_), StatusHealth::Ready)))
+            || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.cancel_browser_link();
+            return;
+        }
+        ctx.request_repaint_after(remaining);
+        let plugin = &self.records[id].package.as_ref().unwrap().manifest.name;
+        let url = &request.url;
+        let can_choose = ctx.input(|input| input.time > request.opened_at_ui_time);
+        let (cancel, open) = draw_island_prompt(card, "plugin-confirm-browser-link", |ui, height| {
+            ui.heading(crate::tr!("在浏览器中打开？", "Open in browser?"));
+            egui::ScrollArea::vertical().max_height((height - 76.0).clamp(38.0, 93.0)).show(ui, |ui| {
+                ui.add(egui::Label::new(crate::tr!("来自插件：{}", "From plugin: {}"; plugin)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(url.host_str().unwrap_or_default()).strong()).wrap());
+                ui.add(egui::Label::new(url.as_str()).wrap());
+            });
+            ui.horizontal(|ui| (
+                ui.add_enabled(can_choose, egui::Button::new(crate::tr!("取消", "Cancel"))).clicked(),
+                ui.add_enabled(can_choose, egui::Button::new(crate::tr!("打开链接", "Open link"))).clicked(),
+            )).inner
+        }).unwrap_or_default();
+        if open {
+            self.confirm_browser_link(ctx, id, revision);
+        } else if cancel {
+            self.cancel_browser_link();
+        }
+    }
+
+    fn confirm_browser_link(&mut self, ctx: &egui::Context, id: &str, revision: u64) -> bool {
+        let Some(request) = self.interactions.browser_link.take() else { return false };
+        if request.plugin_id != id || request.revision != revision
+            || request.created.elapsed() >= std::time::Duration::from_secs(30)
+            || !matches!(self.status.get(id), Some(Ok((current, _))) if *current == revision)
+            || !matches!(self.status_page(id), Some((_, Some(_), StatusHealth::Ready)))
+        {
+            return false;
+        }
+        ctx.open_url(egui::OpenUrl::new_tab(request.url));
+        true
+    }
+
     fn action_available(&self, id: &str) -> bool {
         !self.jobs.contains_key(id) && !self.interactions.has_call(id)
+            && !self.source_settings_refreshing(id)
+    }
+
+    fn source_settings_refreshing(&self, id: &str) -> bool {
+        #[cfg(windows)]
+        if self.source_settings_pending.contains(id) {
+            return true;
+        }
+        self.jobs.get(id).is_some_and(|job| job.settings_refresh)
     }
 
     fn submit_action(
@@ -399,12 +736,22 @@ impl LocalPlugins {
         revision: u64,
         target: ClickTarget,
     ) -> bool {
+        if self.source_settings_refreshing(id) {
+            return false;
+        }
         let Some((_, Some(status), StatusHealth::Ready)) = self.status_page(id) else {
             return false;
         };
         if !matches!(self.status.get(id), Some(Ok((current, _))) if *current == revision) {
             return false;
         }
+        if self.island_prompt_pending() {
+            return false;
+        }
+        let card = match &target {
+            ClickTarget::Button(index) => status.actions.get(*index).and_then(|button| button.interaction.clone()),
+            _ => None,
+        };
         let (action, open, copy) = match target {
             ClickTarget::Button(index) => {
                 let Some(button) = status.actions.get(index) else {
@@ -436,10 +783,17 @@ impl LocalPlugins {
         };
         if let Some(raw) = open {
             let manifest = &self.records[id].package.as_ref().unwrap().manifest;
-            let Some(url) = manifest.open_action_url(raw) else {
+            let Some((url, confirm)) = manifest.open_action_url(raw) else {
                 return false;
             };
-            ctx.open_url(eframe::egui::OpenUrl::new_tab(url));
+            if confirm {
+                self.interactions.browser_link = Some(BrowserLinkRequest {
+                    plugin_id: id.to_owned(), revision, url, opened_at_ui_time: ctx.input(|input| input.time), created: std::time::Instant::now(),
+                });
+                ctx.request_repaint();
+            } else {
+                ctx.open_url(egui::OpenUrl::new_tab(url));
+            }
             return true;
         }
         if let Some(text) = copy {
@@ -463,11 +817,13 @@ impl LocalPlugins {
                 (field.key.clone(), value)
             })
             .collect();
-        self.interactions
-            .calls
-            .entry(id.to_owned())
-            .or_default()
-            .push_back(Call::Action { id: action, form });
+        if let Some(card) = card {
+            self.interactions.prompt = Some(PluginPrompt { plugin_id: id.to_owned(), revision,
+                action, form, card, opened_at_ui_time: ctx.input(|input| input.time), created: std::time::Instant::now() });
+            ctx.request_repaint();
+        } else {
+            self.interactions.calls.entry(id.to_owned()).or_default().push_back(Call::Action { id: action, form });
+        }
         true
     }
 
@@ -506,6 +862,7 @@ impl LocalPlugins {
                     markdown: notice.body.unwrap_or_default(),
                     title: Some(notice.title),
                     action_label: None,
+                    interaction: None,
                 }))
             })
             .collect()

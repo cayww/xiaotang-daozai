@@ -300,7 +300,7 @@ mod dock_tests {
 mod cache_tests {
     use super::*;
     fn frame(ctx:&egui::Context,width:f32,feather:f32)->std::sync::Arc<egui::Mesh>{
-        let out=ctx.run(egui::RawInput::default(),|ctx|{
+        let out=ctx.run_ui(egui::RawInput::default(),|ctx|{
             fill(&ctx.layer_painter(egui::LayerId::background()),Rect::from_min_size(Pos2::ZERO,Vec2::new(width,30.0)),5.0,8.0,12.5,Color32::BLACK,feather);
         });
         out.shapes.into_iter().find_map(|s|if let egui::Shape::Mesh(m)=s.shape{Some(m)}else{None}).unwrap()

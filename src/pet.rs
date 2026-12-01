@@ -126,7 +126,7 @@ mod tests {
                     media:crate::smtc::NowPlaying{title:"晚风与星光".into(),artist:"示例歌手".into(),playing:true,duration:240.0,..Default::default()},..Default::default()};
                 let input=egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(WIN_W,WIN_H))),time:Some(t),
                     viewports:std::iter::once((egui::ViewportId::ROOT,egui::ViewportInfo{native_pixels_per_point:Some(2.0),..Default::default()})).collect(),..Default::default()};
-                let output=ctx.run(input,|ctx|{egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx,|ui|{app.frame(ui,ui.max_rect(),&env);});});
+                let output=ctx.run_ui(input,|ctx|{egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx,|ui|{app.frame(ui,ui.max_rect(),&env);});});
                 raster.update_textures(&output.textures_delta);raster.buf.fill([0.95,0.96,0.98,1.0]);
                 raster.draw(&ctx.tessellate(output.shapes,output.pixels_per_point),output.pixels_per_point);
                 let mut rgba=Vec::new();raster.to_rgba8(&mut rgba);let image=image::RgbaImage::from_raw(1280,540,rgba).unwrap();
@@ -218,6 +218,10 @@ pub(crate) struct Pet {
     pub hovered: bool,
     pub worried: bool,
     pub expressions: crate::pet_expressions::Expressions,
+    #[cfg(feature="sdk-js")]
+    body: Option<std::sync::Arc<crate::sdk_spike::local::pet_body::Body>>,
+    #[cfg(feature="sdk-js")]
+    body_player: crate::sdk_spike::local::pet_body::Player,
     age: f32,
     music_age:f32,
     eyes: [Eye; 2],
@@ -228,11 +232,34 @@ pub(crate) struct Pet {
 impl Default for Pet {
     fn default() -> Self {
         Self { state: PetState::Awake, reaction: None, waking_until: 0.0, last_idle: 0.0,
-            hovered: false, worried: false, expressions:Default::default(), age: 0.0, music_age:0.0, eyes: [Eye::open(4.4); 2], gaze: [0.0; 2], y: 0.0 }
+            hovered: false, worried: false, expressions:Default::default(), age: 0.0, music_age:0.0, eyes: [Eye::open(4.4); 2], gaze: [0.0; 2], y: 0.0,
+            #[cfg(feature="sdk-js")]
+            body: None,
+            #[cfg(feature="sdk-js")]
+            body_player: Default::default(),
+        }
     }
 }
 
 impl Pet {
+    #[cfg(feature="sdk-js")]
+    pub(crate) fn set_body(&mut self, body: Option<std::sync::Arc<crate::sdk_spike::local::pet_body::Body>>) {
+        match (&self.body, &body) {
+            (None, None) => return,
+            (Some(previous), Some(next)) if std::sync::Arc::ptr_eq(previous, next) => return,
+            _ => {}
+        }
+        if body.is_some() { self.age = 0.0; }
+        self.body = body;
+        self.body_player = Default::default();
+    }
+
+    #[cfg(feature="sdk-js")]
+    pub(crate) fn body_frame_delay(&self) -> Option<std::time::Duration> {
+        if !crate::bar_layout::animations_enabled() { return None; }
+        self.body.as_ref()?.frame_delay(self.state, self.age)
+    }
+
     pub fn react(&mut self, state: PetState) { self.reaction = Some((state, self.expressions.react(state))); self.age = 0.0; }
     /// 反馈只在实际可见时计时，避免用户还在面板里操作时就播完。
     pub fn advance(&mut self, dt: f32, visible: bool) {
@@ -337,6 +364,13 @@ impl Pet {
     }
 
     pub fn draw(&mut self, c: &Card, cx: f32, t: f64, palette:Option<crate::skin_paint::Palette>) {
+        #[cfg(feature="sdk-js")]
+        if let Some(body) = &self.body {
+            let age = if crate::bar_layout::animations_enabled() { self.age } else { 0.0 };
+            if self.body_player.draw(body, &c.painter, c.rect(cx-24.0,0.0,48.0,30.0), self.state, age) {
+                return;
+            }
+        }
         if self.draw_face(c,cx,palette,theme::WHITE) {return;}
         match self.state {
             PetState::Dozing | PetState::Sleeping => {

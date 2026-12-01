@@ -304,7 +304,7 @@ mod tests {
     fn keeps_largest_controls_and_uses_physical_capture_origin() {
         let ctx = Context::default();
         let mut controls = Controls::default();
-        let _ = ctx.run(RawInput::default(), |ctx| {
+        let _ = ctx.run_ui(RawInput::default(), |ctx| {
             CentralPanel::default().show(ctx, |ui| {
                 let (_, registrations) = collect(|| {
                     for width in 1..=20 {
@@ -338,7 +338,7 @@ mod tests {
             ControlRole::NavR,
             ControlRole::Seek,
         ];
-        let _ = ctx.run(RawInput::default(), |ctx| {
+        let _ = ctx.run_ui(RawInput::default(), |ctx| {
             CentralPanel::default().show(ctx, |ui| {
                 let (_, registrations) = collect(|| {
                     for index in 0..24 {
@@ -366,8 +366,8 @@ mod tests {
                 assert_eq!(control_scale(ctx, Id::new(15usize)), None);
             });
         });
-        let _ = ctx.run(RawInput::default(), |_| {});
-        let _ = ctx.run(RawInput::default(), |_| {});
+        let _ = ctx.run_ui(RawInput::default(), |_| {});
+        let _ = ctx.run_ui(RawInput::default(), |_| {});
         assert_eq!(control_scale(&ctx, Id::new(7usize)), None);
     }
 

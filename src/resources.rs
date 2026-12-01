@@ -39,6 +39,11 @@ pub static CONTROL_DROPPED:AtomicUsize=AtomicUsize::new(0);
 pub static TEXTURES:AtomicUsize=AtomicUsize::new(0);
 pub static TEXTURE_BYTES:AtomicUsize=AtomicUsize::new(0);
 pub static GALLEYS:AtomicUsize=AtomicUsize::new(0);
+/// 兼容渲染时 wgpu 显存分配器的报告：已用字节、预留字节、分配数、内存块数。全为 0 表示没有报告。
+/// 进程内存上涨而这几项不变时，说明增长不在 wgpu 自己的分配里，而在图形驱动或系统组件里。
+pub static GPU_ALLOCATOR:[AtomicUsize;4]=[const{AtomicUsize::new(0)};4];
+/// DXGI 按进程统计的显存与共享内存占用（字节），含驱动内部分配。
+pub static GPU_SEGMENTS:[AtomicUsize;2]=[const{AtomicUsize::new(0)};2];
 /// 主界面画了多少帧（每次采样后清零）：闲置时本应很低，持续接近 60 帧/秒说明有东西在空转重绘。
 pub static FRAMES:AtomicUsize=AtomicUsize::new(0);
 /// 本帧插件定时、结果回收和提醒的耗时（微秒），慢帧记录分段用。
@@ -143,9 +148,16 @@ fn record(value:Snapshot)->String {
     let since=LAST.lock().unwrap_or_else(|e|e.into_inner()).replace(Instant::now()).map(|at|at.elapsed().as_secs_f64());
     let frames=FRAMES.swap(0,Ordering::Relaxed);
     let _=write!(line," fps={}",since.filter(|s|*s>0.5).map_or("-".into(),|s|format!("{:.1}",frames as f64/s)));
+    // egui 0.37 移除了 egui-wgpu 的 surface 失败计数与 DX12 upload 统计；D3D11 栈不使用这两条路径。
     for lane in [&POLLER,&ARTWORK,&COVER,&LYRICS,&NATIVE_LYRICS,&CONTROL,&VOLUME,&ASYNC,&ASYNC_ARTWORK,&MONITOR] {
         let _=write!(line," {}={}/{}/{}/{}",lane.name,lane.active(),lane.limit,lane.started.load(Ordering::Relaxed),lane.denied.load(Ordering::Relaxed));
     }
+    let [allocated,reserved,allocations,blocks]=GPU_ALLOCATOR.each_ref().map(|value|value.load(Ordering::Relaxed));
+    if reserved>0 {
+        let _=write!(line," gpu_allocated={allocated} gpu_reserved={reserved} gpu_allocations={allocations} gpu_blocks={blocks}");
+    }
+    let [local,shared]=GPU_SEGMENTS.each_ref().map(|value|value.load(Ordering::Relaxed));
+    if local+shared>0 {let _=write!(line," gpu_local={local} gpu_shared={shared}");}
     line.push('\n');line
 }
 

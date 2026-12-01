@@ -357,7 +357,7 @@ mod tests {
                         .collect(),
                         ..Default::default()
                     };
-                    let output = ctx.run(input, |ctx| {
+                    let output = ctx.run_ui(input, |ctx| {
                         assert_eq!(ctx.pixels_per_point(), scale);
                         egui::CentralPanel::default()
                             .frame(egui::Frame::NONE)

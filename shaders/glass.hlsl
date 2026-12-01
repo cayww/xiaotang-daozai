@@ -195,10 +195,10 @@ float4 ctrl_glass(float2 p, float2 local, float2 hs, float radius, float d,
     float band = clamp(short_side * 1.30, 10.0, 72.0);
     float t = saturate(-d / band);
     float k = pow(1.0 - pow(t, 0.30), 2.0);
-    float strength = max(misc.z, 0.0) * 0.55 * max(refr, 0.05);
+    float strength = max(misc.z, 0.0) * 0.85 * max(refr, 0.05);
     float cxn = saturate((abs(local.x) - (hs.x - radius)) / max(radius,1));
     float cyn = saturate((abs(local.y) - (hs.y - radius)) / max(radius,1));
-    float chroma = max(params.x,0.0) * 0.55 * max(refr,0.05) * lerp(0.60,1.0,cxn*cyn);
+    float chroma = max(params.x,0.0) * 0.75 * max(refr,0.05) * lerp(0.60,1.0,cxn*cyn);
     float m = max(mag, 1.0);
     float2 q = p - local * (1.0 - 1.0 / m);
     float2 bp = q - g * k * strength;
@@ -332,8 +332,8 @@ float4 fs(VSOut i) : SV_TARGET {
     float k = pow(1.0 - pow(t, 0.30), 2.0);
     float cxn = saturate((abs(edge_local.x) - (edge_half.x - radius)) / max(radius,1));
     float cyn = saturate((abs(edge_local.y) - (edge_half.y - radius)) / max(radius,1));
-    float chroma = max(params.x, 0.0) * lerp(0.60, 1.0, cxn * cyn);
-    float strength = max(misc.z, 0.0);
+    float chroma = max(params.x, 0.0) * 1.20 * lerp(0.60, 1.0, cxn * cyn);
+    float strength = max(misc.z, 0.0) * 1.20;
     float2 refr = -g * k * strength;
     float2 ca = -g * k * chroma;
     float2 bp = p + refr;
@@ -379,7 +379,7 @@ float4 fs(VSOut i) : SV_TARGET {
     float3 lcol = lerp(float3(0.88,0.93,1.0), float3(0.52,0.90,0.80), absorb);
     float lobe_a = pow(max(dot(g, Ld), 0.0), 1.6);
     float lobe_b = pow(max(dot(g, -Ld), 0.0), 1.2);
-    col += lcol * bleed * (lobe_a * 0.16 + lobe_b * 0.085 + 0.050);
+    col += lcol * bleed * (lobe_a * 0.20 + lobe_b * 0.11 + 0.065);
     col += tint.rgb * tint.a * 0.05 * bleed;
 
     // Sharp rim highlight, directionally modulated (the "liquid" feel).
@@ -391,7 +391,7 @@ float4 fs(VSOut i) : SV_TARGET {
     float dirw = lerp(0.40, 1.0, pow(max(dot(g, Ld), 0.0), 1.5));
     float line_v = rim * dirw;
     float edge_a = saturate(look.w);
-    float line_w = edge_a * lerp(0.69, 1.02, smoothstep(0.60, 0.92, lum_m));
+    float line_w = edge_a * lerp(0.82, 1.10, smoothstep(0.60, 0.92, lum_m));
     col = lerp(col, float3(1,1,1), saturate(line_v * line_w + glow));
 
     // Per-control inner glass lenses (same capture, multiple small lenses).

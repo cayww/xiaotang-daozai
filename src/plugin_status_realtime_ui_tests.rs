@@ -27,7 +27,7 @@ impl Fixture {
     ) -> egui::FullOutput {
         let canvas =
             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(419.0, MAX_PAGE_HEIGHT));
-        self.ctx.run(
+        self.ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(canvas),
                 time: Some(time),
@@ -155,7 +155,7 @@ fn plugin_status_sensitive_list_requires_reveal_before_actions() {
     let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(419.0, MAX_PAGE_HEIGHT));
     let frame = |time, events, blocked| {
         let mut clicked = None;
-        let output = fixture.ctx.run(
+        let output = fixture.ctx.run_ui(
             egui::RawInput { screen_rect: Some(canvas), time: Some(time), events, ..Default::default() },
             |ctx| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {

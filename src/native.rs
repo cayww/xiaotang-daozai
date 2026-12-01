@@ -9,6 +9,7 @@
 //! - 前台窗口切走（`EVENT_SYSTEM_FOREGROUND`，且不是本进程）时通知主线程收起；
 //! - 原版没有可用的 Esc 收起入口（§2.5），这里也不注册键盘钩子。
 
+use crate::layered::ReadbackRegion;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -29,6 +30,31 @@ mod capture;
 const SUBCLASS_ID: usize = 0x4E55_5341; // "DAOZAI"
 #[allow(dead_code)]
 const WS_EX_NOREDIRECTIONBITMAP: isize = 0x0020_0000;
+
+#[derive(Default)]
+pub struct WindowUpdateTimings {
+    input: Duration,
+    crop: Duration,
+    gl_readback: Duration,
+    crop_overlay: Duration,
+    dwm_flush: Duration,
+    hit: Duration,
+    backdrop: Duration,
+    region: Duration,
+    style: Duration,
+}
+
+impl std::fmt::Display for WindowUpdateTimings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ms = |duration: Duration| duration.as_secs_f64() * 1000.0;
+        write!(
+            f,
+            "输入 {:.1}、裁剪 {:.1}（GL 读回 {:.1}、过渡层 {:.1}、DwmFlush {:.1}）、命中区 {:.1}、模糊底板 {:.1}、轮廓 {:.1}、样式 {:.1}",
+            ms(self.input), ms(self.crop), ms(self.gl_readback), ms(self.crop_overlay),
+            ms(self.dwm_flush), ms(self.hit), ms(self.backdrop), ms(self.region), ms(self.style),
+        )
+    }
+}
 
 /// 命中区（物理像素，窗口坐标，left/top/right/bottom）。
 static HIT: OnceLock<Mutex<Vec<(i32, i32, i32, i32)>>> = OnceLock::new();
@@ -116,6 +142,7 @@ impl DragCapture {
 struct PointerWake {
     canvas: Option<RECT>,
     pill_edge: Option<RECT>,
+    outside_hover_cursor: Option<(i32,i32)>,
 }
 
 impl PointerWake {
@@ -135,7 +162,7 @@ fn collapsed_pill_edge(hit:eframe::egui::Rect,ppp:f32,dock:crate::model::Dock)->
     Some(RECT{left:px(hit.left()),top:px(top),right:px(hit.right()),bottom:px(bottom)})
 }
 
-/// 每 80 ms 检查一次拖放感应区，以及收不到鼠标消息的极简细条和胶囊空隙。
+/// 每 80 ms 检查拖放和收不到鼠标消息的悬停位置。
 fn watch_drag(hwnd:HWND,ctx:eframe::egui::Context,wake:Arc<Mutex<PointerWake>>){
     let raw=hwnd.0 as isize;
     let mut was_down=false;
@@ -153,7 +180,11 @@ fn watch_drag(hwnd:HWND,ctx:eframe::egui::Context,wake:Arc<Mutex<PointerWake>>){
             let passive=GetWindowLongPtrW(hwnd,GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize != 0;
             let wake=*wake.lock().unwrap_or_else(|e|e.into_inner());
             let mut cursor=POINT::default();
-            if (down || passive || wake.pill_edge.is_some()) && GetCursorPos(&mut cursor).is_err(){continue;}
+            if (down || passive || wake.pill_edge.is_some() || wake.outside_hover_cursor.is_some())
+                && GetCursorPos(&mut cursor).is_err(){continue;}
+            if wake.outside_hover_cursor.is_some_and(|last| last != (cursor.x,cursor.y)) {
+                ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
+            }
             let over_pill_edge=!down && wake.pill_edge_contains(cursor);
             if over_pill_edge && !was_over_pill_edge {ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);}
             was_over_pill_edge=over_pill_edge;
@@ -508,6 +539,10 @@ enum Layering {
 }
 
 /// 本机验证分层显示的开关：None 不启用；Some(false) 按需要分层的显卡处理；Some(true) 另外假装读回的画面没有透明通道。
+fn layering_disabled()->bool {
+    std::env::var("DAOZAI_LAYERED").is_ok_and(|value|value.trim()=="0")
+}
+
 fn outline_test()->Option<bool> {
     static VALUE:std::sync::OnceLock<Option<bool>>=std::sync::OnceLock::new();
     *VALUE.get_or_init(||match std::env::var("DAOZAI_OUTLINE_TEST").ok()?.trim().to_ascii_lowercase().as_str() {
@@ -561,6 +596,7 @@ pub struct Window {
 struct ShapeAlpha {
     /// 读回的画面确实没有透明通道，正在用轮廓补 alpha。
     active: bool,
+    resident_pill: Option<eframe::egui::Rect>,
     key: Vec<i32>,
     polygons: Vec<Vec<(f32, f32)>>,
     mask: Option<([usize; 2], Vec<i32>, Vec<u8>)>,
@@ -573,6 +609,19 @@ impl ShapeAlpha {
         if key == self.key { return; }
         self.polygons = shapes.iter().map(|shape| shape.outline().iter().map(|p| (p.x * ppp, p.y * ppp)).collect()).collect();
         self.key = key;
+    }
+
+    fn covers_resident_pill(&self, size: [usize; 2], rgba: &[u8], origin: [u32; 2]) -> bool {
+        let Some(pill) = self.resident_pill else { return true; };
+        // 在稳定岛体的四侧内缩取样，避开圆角和抗锯齿边缘。
+        let inner = pill.shrink2(pill.size().min(eframe::egui::Vec2::splat(8.0)) * 0.25);
+        [inner.left_center(), inner.right_center(), inner.center_top(), inner.center_bottom()]
+            .into_iter().all(|point| {
+                let x = point.x.floor() as isize - origin[0] as isize;
+                let y = point.y.floor() as isize - origin[1] as isize;
+                x >= 0 && y >= 0 && (x as usize) < size[0] && (y as usize) < size[1]
+                    && rgba[(y as usize * size[0] + x as usize) * 4 + 3] != 0
+            })
     }
 
     /// 把读回的画面套上轮廓 alpha，返回交给分层窗口的画面。
@@ -678,9 +727,7 @@ impl Window {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Option<Self> {
         let RawWindowHandle::Win32(handle) = cc.window_handle().ok()?.as_raw() else { return None };
         let hwnd = HWND(handle.hwnd.get() as *mut _);
-        #[cfg(feature = "sdk-material")]
-        let direct_composition=eframe::egui_wgpu::winit::direct_composition_active(handle.hwnd.get());
-        #[cfg(not(feature = "sdk-material"))]
+        // egui 0.37 的 eframe 不再提供 direct-composition 查询；D3D11 自绘栈自带 DComp。
         let direct_composition=false;
         let hook = unsafe {
             apply_style(hwnd, false, false);
@@ -709,8 +756,11 @@ impl Window {
         // 收紧外框只走 OpenGL 前缓冲读回；GPU 材质的透明交换链不收紧。
         let crop=Crop{supported:cc.gl.is_some() && !opaque_surface && !direct_composition,gl:cc.gl.clone(),..Default::default()};
         watch_drag(hwnd,cc.egui_ctx.clone(),Arc::clone(&crop.drag_wake));
-        let layering=if direct_composition {Layering::Unavailable}
+        // 排障用：DAOZAI_LAYERED=0 不读回画面，直接走轮廓裁剪，用来区分内存问题出在读回还是图形后端本身。
+        // D3D11/DComp 路径没有 wgpu 后端探测，也不走 DX12 首帧兜底，保留本分支的分层状态。
+        let layering=if direct_composition || layering_disabled() {Layering::Unavailable}
             else {Layering::Pending};
+        if layering_disabled() {glass_diagnostic("渲染兼容：排障开关已关闭分层窗口，按轮廓裁剪显示");}
         Some(Self { hwnd, capture_exclusion: capture::Exclusion::default(), crop, layering, region: (i32::MIN, 0, 0, 0), expanded: false, hook, page_wheel_hook:None, browser_state:(None,PollClock::default()), drag_capture:DragCapture::default(), glass:None, backdrop:None, blur:false, blur_unavailable:false, opaque_surface, outline:ShapeAlpha::default() })
     }
 
@@ -780,10 +830,11 @@ impl Window {
         Some(r)
     }
 
-    pub fn watch_collapsed_pill_edge(&mut self,hit:Option<eframe::egui::Rect>,ppp:f32,dock:crate::model::Dock) {
-        // 空隙仅唤醒悬停，原生裁剪区域仍按可见轮廓处理点击。
-        self.crop.drag_wake.lock().unwrap_or_else(|e|e.into_inner()).pill_edge=
-            hit.and_then(|hit|collapsed_pill_edge(hit,ppp,dock));
+    pub fn watch_outside_hover(&mut self, pill_hit: Option<eframe::egui::Rect>, cursor: Option<(i32,i32)>, ppp: f32, dock: crate::model::Dock) {
+        // 只唤醒悬停检查，原生点击区域仍按可见轮廓处理。
+        let mut wake = self.crop.drag_wake.lock().unwrap_or_else(|e|e.into_inner());
+        wake.pill_edge = pill_hit.and_then(|hit|collapsed_pill_edge(hit,ppp,dock));
+        wake.outside_hover_cursor = cursor;
     }
 
     pub fn request_crop(&mut self, bounds:Option<eframe::egui::Rect>, transitioning:bool) {
@@ -801,16 +852,20 @@ impl Window {
         }
     }
 
-    fn cover_previous_frame(&mut self, current:RECT)->bool {
+    fn cover_previous_frame(&mut self, current:RECT, timings:&mut WindowUpdateTimings)->bool {
         use crate::crop_front_buffer::{mask_outside_rect, read_front};
         let (w,h)=(current.right-current.left,current.bottom-current.top);
-        if !self.crop.front_ready || self.crop.bridge_visible || !self.crop.gl.as_ref()
-            .is_some_and(|gl|read_front(gl,w,h,&mut self.crop.front_pixels))
-        {
+        if !self.crop.front_ready || self.crop.bridge_visible {
             return false;
         }
+        let start=Instant::now();
+        let read=self.crop.gl.as_ref().is_some_and(|gl|read_front(gl,w,h,&mut self.crop.front_pixels));
+        timings.gl_readback=start.elapsed();
+        if !read {return false;}
+        let overlay_start=Instant::now();
         let (l,t,r,b)=self.region;
         if !mask_outside_rect(&mut self.crop.front_pixels,w,h,RECT{left:l,top:t,right:r,bottom:b}) {
+            timings.crop_overlay=overlay_start.elapsed();
             return false;
         }
         if self.crop.bridge.is_none() {
@@ -821,20 +876,29 @@ impl Window {
         }
         let targets = self.capture_targets();
         let hwnd = self.hwnd;
-        let Some(layer)=&mut self.crop.bridge else{return false;};
+        let Some(layer)=&mut self.crop.bridge else {
+            timings.crop_overlay=overlay_start.elapsed();
+            return false;
+        };
         let pixels = &self.crop.front_pixels;
         let shown = matches!(self.capture_exclusion.render(targets, None, || {
             layer.cover(hwnd, [w as usize, h as usize], pixels)
         }), Ok(true));
-        let ready=shown && unsafe{windows::Win32::Graphics::Dwm::DwmFlush().is_ok()};
+        timings.crop_overlay=overlay_start.elapsed();
+        let ready=shown && {
+            let start=Instant::now();
+            let ready=unsafe{windows::Win32::Graphics::Dwm::DwmFlush().is_ok()};
+            timings.dwm_flush=start.elapsed();
+            ready
+        };
         if !ready {layer.detach(self.hwnd);}
         self.crop.bridge_visible=ready;
         ready
     }
 
-    fn resize_crop(&mut self, canvas:RECT, current:RECT, target:RECT, frame:RECT)->bool {
+    fn resize_crop(&mut self, canvas:RECT, current:RECT, target:RECT, frame:RECT, timings:&mut WindowUpdateTimings)->bool {
         // 上一帧的画面单独留在原屏幕位置，本轮移动的 HWND 只承载新画面与输入。
-        if !self.cover_previous_frame(current) {return false;}
+        if !self.cover_previous_frame(current,timings) {return false;}
         // 改外框之前保留旧画面和当前保守剪区。外框切换后下一帧再安装精确的剪区。
         let current_region=RECT{
             left:self.region.0.saturating_add(current.left),
@@ -899,16 +963,36 @@ impl Window {
 
     pub fn waiting_for_first_layered_frame(&self)->bool {matches!(self.layering,Layering::Starting(_))}
 
-    /// 交一帧读回的画面（RGBA，已预乘）。返回画面是否变化。
-    /// 首帧看读回的画面有没有真正的透明像素：有就原样交给分层窗口；没有（部分 AMD 显卡的 OpenGL）
-    /// 就按岛体轮廓补算边缘 alpha——普通模式也不再退回逐像素「有或没有」的轮廓裁剪。
+    pub fn layered_readback_surface(&self) -> Option<[u32; 2]> {
+        if !matches!(self.layering, Layering::Active(_)) || self.outline.active || self.crop.applied.is_some() {
+            return None;
+        }
+        self.crop.full.map(|rect| [rect.right as u32, rect.bottom as u32])
+    }
+
     pub fn present_frame(&mut self,size:[usize;2],rgba:&[u8])->bool {
-        if !self.wants_frames(){return false;}
+        self.present_readback(size, rgba, None).unwrap_or(false)
+    }
+
+    /// 交付一帧预乘 RGBA。画面无效时返回 None，请求一张新的整帧。
+    pub fn present_readback(&mut self, size: [usize; 2], rgba: &[u8], region: Option<ReadbackRegion>) -> Option<bool> {
+        if !self.wants_frames() { return Some(false); }
+        if size.contains(&0) || rgba.len() != size[0] * size[1] * 4 { return None; }
+        if let Some(region) = region {
+            if self.layered_readback_surface() != Some(region.surface) || size != region.size.map(|axis| axis as usize) {
+                return None;
+            }
+        }
+        let real = region.is_some() || crate::layered::has_real_alpha(size, rgba) && outline_test() != Some(true);
+        if real {
+            if !self.outline.covers_resident_pill(size, rgba, region.map_or([0, 0], |r| r.origin)) {
+                return None;
+            }
+        } else if self.outline.polygons.is_empty() {
+            return None;
+        }
         if matches!(self.layering,Layering::Starting(_) | Layering::Pending) {
-            let real=crate::layered::has_real_alpha(size,rgba) && outline_test()!=Some(true);
-            // 还没收到过岛体轮廓时无从补 alpha，先保持轮廓裁剪，等下一帧。
-            if !real && self.outline.polygons.is_empty() {return false;}
-            if real && !rgba.chunks_exact(4).any(|pixel|pixel[3]!=0) {return false;}
+            if real && !rgba.chunks_exact(4).any(|pixel|pixel[3]!=0) {return None;}
             match crate::layered::Layered::new() {
                 Ok(mut layered)=>{
                     let target = capture::Target { hwnd: layered.display(), name: "岛仔分层显示窗口" };
@@ -922,36 +1006,43 @@ impl Window {
                             glass_diagnostic(if real {"渲染兼容：已切换为分层窗口逐像素透明（边缘抗锯齿）"}
                                 else {"渲染兼容：读回的画面没有透明通道，按岛体轮廓补算边缘透明度（分层窗口，边缘抗锯齿）"});
                             self.layering=Layering::Active(layered);
-                            return true;
+                            return Some(true);
                         }
-                        Ok(false)=>return false,
+                        Ok(false)=>return None,
                         Err(error)=>{
                             layered.detach(self.hwnd);
                             glass_diagnostic(&format!("渲染兼容：首帧无法交给分层窗口，回到轮廓裁剪：{error:?}"));
                             self.layering=Layering::Unavailable;
-                            return false;
+                            return Some(false);
                         }
                     }
                 }
                 Err(error)=>{
                     glass_diagnostic(&format!("渲染兼容：分层显示窗口创建失败：{error:?}"));
-                    self.layering=Layering::Unavailable;return false;
+                    self.layering=Layering::Unavailable;return Some(false);
                 }
             }
         }
         let targets = self.capture_targets();
         let hwnd = self.hwnd;
-        let Layering::Active(layered)=&mut self.layering else {return false};
-        let frame=if self.outline.active {self.outline.apply(size,rgba)} else {rgba};
-        match self.capture_exclusion.render(targets, None, || layered.present(hwnd, size, frame)) {
+        let Layering::Active(layered)=&mut self.layering else {return Some(false)};
+        let frame=if real {rgba} else {self.outline.apply(size,rgba)};
+        match self.capture_exclusion.render(targets, None, || layered.present_readback(hwnd, size, frame, region)) {
             // 切到分层窗口后，下一次 update 换回矩形区域（岛仔窗口本身已几乎不可见，只负责命中）。
-            Ok(changed)=>changed,
+            Ok(result)=>{
+                if result.is_some() && self.outline.active == real {
+                    self.outline.active = !real;
+                    glass_diagnostic(if real { "渲染兼容：读回透明通道已恢复" }
+                        else { "渲染兼容：读回透明通道丢失，按岛体轮廓补算边缘透明度" });
+                }
+                result
+            }
             Err(error)=>{
                 glass_diagnostic(&format!("渲染兼容：分层窗口不可用，回到轮廓裁剪：{error:?}"));
                 layered.detach(self.hwnd);
                 self.layering=Layering::Unavailable;
                 self.glass=None;self.region=(i32::MIN,0,0,0);
-                false
+                Some(false)
             }
         }
     }
@@ -997,7 +1088,13 @@ impl Window {
         editing: bool,
         expanded: bool,
         resident_clip: Option<&[crate::app::GlassShape]>,
-    ) -> Option<Duration> {
+    ) -> (Option<Duration>, WindowUpdateTimings) {
+        let mut timings=WindowUpdateTimings::default();
+        let mut stage_start=Instant::now();
+        let mut stage_elapsed=||{
+            let now=Instant::now();
+            now-std::mem::replace(&mut stage_start,now)
+        };
         let px = |v: f32| (v * ppp).round() as i32;
         let r = (px(region.0), px(region.1), px(region.0 + region.2), px(region.1 + region.3));
         // 仅在拖动进入感应区后扩大 OLE 接收区域，避免普通点击改变透明窗口裁剪。
@@ -1009,6 +1106,7 @@ impl Window {
         let threshold=unsafe{((GetSystemMetrics(SM_CXDRAG)/2).max(1),(GetSystemMetrics(SM_CYDRAG)/2).max(1))};
         let capture=self.drag_capture.update(button_down,cursor,zone,threshold);
         let r=file_drag_region(r,zone,capture);
+        timings.input=stage_elapsed();
         let mut wait=None;
         let mut resized=false;
         if let Some((canvas,full))=canvas.zip(self.crop.full) {
@@ -1032,7 +1130,7 @@ impl Window {
                     full
                 };
                 if target!=current {
-                    resized=self.crop.supported && self.resize_crop(canvas,current,target,frame);
+                    resized=self.crop.supported && self.resize_crop(canvas,current,target,frame,&mut timings);
                     if !resized {
                         self.crop.supported=false;
                         self.crop.requested=None;
@@ -1045,6 +1143,7 @@ impl Window {
                 if target==current || resized {self.crop.canvas_changed=false;}
             }
         }
+        timings.crop=stage_elapsed();
         let [x,y]=self.paint_offset().unwrap_or_default();
         let local=|(l,t,r,b):(i32,i32,i32,i32)|(l-x,t-y,r-x,b-y);
         // 读回长期不可用时沿用轮廓裁剪，避免岛体一直隐藏。
@@ -1068,6 +1167,7 @@ impl Window {
         // 收起时主窗口和毛玻璃底板都按可见轮廓向下层进程让出鼠标。
         let resident_key=resident_clip.filter(|_|!capture && !hold_startup && r.0<r.2 && r.1<r.3)
             .map(|shapes|glass_key(shapes,ppp));
+        timings.hit=stage_elapsed();
         // 分层窗口显示的是带真实透明通道的画面时，系统模糊同样能透出来（模糊底板紧贴在岛仔窗口下方，
         // 分层显示窗口在上方）；只有轮廓裁剪或按轮廓补 alpha（内部不透明）时才关掉模糊。
         let layered_alpha=matches!(self.layering,Layering::Active(_)) && !self.outline.active;
@@ -1106,9 +1206,14 @@ impl Window {
                 self.blur = false;
             }
         }
+        timings.backdrop=stage_elapsed();
         // 记下岛体轮廓：读回画面没有透明通道时，分层窗口按它补算边缘 alpha。
         if self.opaque_surface {
             if let Some(shapes)=glass.filter(|g|!g.is_empty()) {self.outline.set_shapes(shapes,ppp);}
+            self.outline.resident_pill = match resident_clip.and_then(|shapes| shapes.first()) {
+                Some(crate::app::GlassShape::Round(rect, _)) => Some(*rect * ppp),
+                _ => None,
+            };
         }
         // 不可靠的透明合成路径按真实轮廓裁剪，避免圆角外侧和透明画布留下黑底。
         let outline_clip=self.opaque_surface && !hold_startup && !matches!(self.layering,Layering::Active(_));
@@ -1135,6 +1240,7 @@ impl Window {
             }
             None => {}
         }
+        timings.region=stage_elapsed();
         let raise=expanded && !self.expanded;
         unsafe { apply_style(self.hwnd, editing, raise) };
         if let Layering::Active(layered)=&mut self.layering {layered.sync(self.hwnd,raise);}
@@ -1153,7 +1259,8 @@ impl Window {
             }
         }
         self.expanded = expanded;
-        wait
+        timings.style=stage_elapsed();
+        (wait,timings)
     }
 }
 
@@ -1190,7 +1297,7 @@ mod tests {
                     Rect::from_min_max(pos2(200.0,164.0),pos2(400.0,194.0)),px(200.0)-1,px(200.0)),
             ] {
                 // 裁紧后的 HWND 可以挪到胶囊边框内，唤醒坐标仍使用原画布起点。
-                let wake=PointerWake{canvas:Some(canvas),pill_edge:collapsed_pill_edge(hit,ppp,dock)};
+                let wake=PointerWake{canvas:Some(canvas),pill_edge:collapsed_pill_edge(hit,ppp,dock),..Default::default()};
                 let point=POINT{x:canvas.left+px(300.0),y:canvas.top+edge};
                 assert!(wake.pill_edge_contains(point),"{dock:?} / {ppp}：屏幕边缘应唤醒");
                 assert!(!wake.pill_edge_contains(POINT{x:canvas.left+px(199.0),..point}));
@@ -1349,6 +1456,38 @@ mod tests {
                 let Layering::Active(layered)=&native.layering else {panic!("分层窗口应保持活动")};
                 assert!(IsWindowVisible(layered.display()).as_bool());
                 assert_ne!(GetWindowRgnBox(hwnd,&mut RECT::default()),NULLREGION);
+                native.crop.full = Some(RECT { left: 0, top: 0, right: 32, bottom: 16 });
+                let region = ReadbackRegion {
+                    surface: [32, 16], origin: [4, 2], size: [20, 12],
+                };
+                let pixels = [0, 0, 0, 255].repeat(20 * 12);
+                assert_eq!(native.present_readback([20, 12], &pixels, Some(region)), Some(true));
+                assert_eq!(native.present_readback([20, 12], &pixels, Some(region)), Some(false));
+                let stale = ReadbackRegion { surface: [64, 16], ..region };
+                assert_eq!(native.present_readback([20, 12], &pixels, Some(stale)), None);
+                let Layering::Active(layered)=&native.layering else {panic!("裁切读回仍使用分层窗口")};
+                let (mut owner, mut display) = (RECT::default(), RECT::default());
+                GetWindowRect(hwnd, &mut owner).unwrap();
+                GetWindowRect(layered.display(), &mut display).unwrap();
+                assert_eq!((display.left - owner.left, display.top - owner.top), (4, 2));
+                assert_eq!((display.right - display.left, display.bottom - display.top), (20, 12));
+
+                // 透明边角仍然有效，右侧和底部却已被截掉。不能用残帧替换上一张画面。
+                native.update((0.0,0.0,32.0,16.0),(3.0,1.0,25.0,13.0),None,None,Some(&shapes),false,1.0,false,false,Some(&shapes));
+                let mut clipped = [0u8; 32 * 16 * 4];
+                for y in 1..8 {
+                    for x in 3..16 { clipped[(y * 32 + x) * 4 + 3] = 255; }
+                }
+                assert_eq!(native.present_readback([32, 16], &clipped, None), None, "完整尺寸的读回也可能只有部分岛体");
+                assert_eq!(native.present_readback([20, 12], &pixels, Some(region)), None, "裁区跨过岛体时重新读整帧");
+                let opaque = [0, 0, 0, 255].repeat(32 * 16);
+                assert!(native.present_frame([32, 16], &opaque));
+                assert!(native.outline.active, "分层接管后丢失 alpha 也应按轮廓补算");
+                assert_eq!(native.outline.frame[(7 * 32 + 23) * 4 + 3], 255);
+                assert_eq!(native.outline.frame[3], 0);
+                let complete = native.outline.frame.clone();
+                assert_eq!(native.present_readback([32, 16], &complete, None), Some(false));
+                assert!(!native.outline.active, "完整的透明帧恢复后重新使用原始 alpha");
             }
             *hit().lock().unwrap_or_else(|e|e.into_inner())=saved;
             let _=DestroyWindow(hwnd);
@@ -1646,7 +1785,7 @@ mod tests {
             native.request_crop(Some(body),true);
             // 没有可读的 OpenGL 前缓冲，展开时仍须恢复完整画布。
             let bounds=(body.left(),body.top(),body.width(),body.height());
-            let repaint=native.update(bounds,bounds,None,None,None,false,1.5,false,true,None);
+            let (repaint,timings)=native.update(bounds,bounds,None,None,None,false,1.5,false,true,None);
             let mut actual=RECT::default();
             GetWindowRect(hwnd,&mut actual).unwrap();
             let mut region=RECT::default();
@@ -1664,6 +1803,8 @@ mod tests {
             assert_eq!(offset,Some([0,0]));
             assert!(!supported);
             assert_eq!(repaint,Some(Duration::ZERO));
+            assert_eq!(timings.crop_overlay,Duration::ZERO);
+            assert_eq!(timings.dwm_flush,Duration::ZERO);
         }
     }
 

@@ -203,38 +203,82 @@ fn decode_artwork(bytes:&[u8])->Option<eframe::egui::ColorImage> {
 }
 
 #[cfg(windows)]
+#[derive(Debug)]
+pub(crate) struct MediaQueryError {
+    stage: &'static str,
+    operation: Option<&'static str>,
+    kind: &'static str,
+    hresult: Option<u32>,
+}
+
+#[cfg(windows)]
+impl MediaQueryError {
+    pub(crate) fn new(stage: &'static str, kind: &'static str) -> Self {
+        Self { stage, operation: None, kind, hresult: None }
+    }
+
+    pub(crate) fn windows(stage: &'static str, error: windows::core::Error) -> Self {
+        Self { hresult: Some(error.code().0 as u32), ..Self::new(stage, "WindowsError") }
+    }
+
+    fn in_operation(self, operation: &'static str) -> Self {
+        Self { operation: Some(operation), ..self }
+    }
+
+    pub(crate) fn json(self) -> serde_json::Value {
+        use serde_json::json;
+        let stage = self.operation.map_or_else(|| self.stage.to_owned(), |operation| format!("{operation}.{}", self.stage));
+        let mut value = json!({"Stage": stage, "Kind": self.kind});
+        if let Some(code) = self.hresult {
+            value["HRESULT"] = json!(format!("0x{code:08X}"));
+        }
+        value
+    }
+}
+
+#[cfg(windows)]
 fn media_result<T:windows::core::RuntimeType+'static>(start:impl FnOnce()->windows::core::Result<windows::Foundation::IAsyncOperation<T>>)->Option<T>{
-    media_result_in(&crate::resources::ASYNC,start)
+    media_result_in(&crate::resources::ASYNC,start).ok()
 }
 
 /// 封面请求单独计数：播放器的封面接口卡住时，最多占满封面自己的名额，不影响歌名、进度和播放控制。
 #[cfg(windows)]
 fn artwork_result<T:windows::core::RuntimeType+'static>(start:impl FnOnce()->windows::core::Result<windows::Foundation::IAsyncOperation<T>>)->Option<T>{
-    media_result_in(&crate::resources::ASYNC_ARTWORK,start)
+    media_result_in(&crate::resources::ASYNC_ARTWORK,start).ok()
 }
 
 #[cfg(windows)]
-fn media_result_in<T:windows::core::RuntimeType+'static>(lane:&'static crate::resources::Lane,start:impl FnOnce()->windows::core::Result<windows::Foundation::IAsyncOperation<T>>)->Option<T>{
+fn media_result_in<T:windows::core::RuntimeType+'static>(lane:&'static crate::resources::Lane,start:impl FnOnce()->windows::core::Result<windows::Foundation::IAsyncOperation<T>>)->Result<T,MediaQueryError>{
     // 必须在创建 WinRT 请求之前占用名额；超时请求保留到确认终止。
     thread_local!{static RETRY_AT:std::cell::Cell<Option<std::time::Instant>>=const{std::cell::Cell::new(None)};}
     let now=std::time::Instant::now();
-    if RETRY_AT.with(|at|at.get().is_some_and(|at|now<at)){return None;}
+    if RETRY_AT.with(|at|at.get().is_some_and(|at|now<at)){return Err(MediaQueryError::new("Start","RetryBackoff"));}
     crate::resources::PENDING.reap(now);
-    let lease=lane.acquire()?;
-    let operation=match start(){Ok(operation)=>operation,Err(_)=>{RETRY_AT.with(|at|at.set(Some(now+Duration::from_secs(2))));return None;}};
+    let lease=lane.acquire().ok_or_else(||MediaQueryError::new("Start","CapacityReached"))?;
+    let operation=start().map_err(|error|{
+        RETRY_AT.with(|at|at.set(Some(now+Duration::from_secs(2))));
+        MediaQueryError::windows("Start",error)
+    })?;
     let start=std::time::Instant::now();
-    while !operation.Status().is_ok_and(|status|status!=windows::Foundation::AsyncStatus::Started){
+    loop {
+        let status=operation.Status();
+        if status.as_ref().is_ok_and(|status|*status!=windows::Foundation::AsyncStatus::Started){break;}
         if start.elapsed()>=Duration::from_millis(500){
             let _=operation.Cancel();
             crate::resources::TIMEOUTS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
             let after=std::time::Instant::now()+Duration::from_secs(30);
             RETRY_AT.with(|at|at.set(Some(after)));
             crate::resources::PENDING.retain(lease,move||operation.Status().is_ok_and(|status|status!=windows::Foundation::AsyncStatus::Started) && operation.Close().is_ok(),after);
-            return None;
+            return Err(match status {
+                Ok(_) => MediaQueryError::new("Status","Timeout"),
+                Err(error) => MediaQueryError::windows("Status",error),
+            });
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let result=operation.GetResults().ok();let _=operation.Close();result
+    let result=operation.GetResults().map_err(|error|MediaQueryError::windows("GetResults",error));
+    let _=operation.Close();
+    result
 }
 
 #[cfg(windows)]
@@ -728,23 +772,28 @@ fn seek_confirmation_rejects_unchanged_position_and_accepts_playback_advance(){
 }
 
 #[cfg(windows)]
-struct MediaApartment(Option<windows::Win32::System::Com::CO_MTA_USAGE_COOKIE>);
+struct MediaApartment(windows::Win32::System::Com::CO_MTA_USAGE_COOKIE);
 #[cfg(windows)]
-impl Drop for MediaApartment {fn drop(&mut self){if let Some(cookie)=self.0 {let _=unsafe{windows::Win32::System::Com::CoDecrementMTAUsage(cookie)};}}}
+impl Drop for MediaApartment {fn drop(&mut self){let _=unsafe{windows::Win32::System::Com::CoDecrementMTAUsage(self.0)};}}
 #[cfg(windows)]
-fn init_winrt()->MediaApartment {MediaApartment(unsafe{windows::Win32::System::Com::CoIncrementMTAUsage().ok()})}
+fn try_init_winrt()->windows::core::Result<MediaApartment> {unsafe{windows::Win32::System::Com::CoIncrementMTAUsage()}.map(MediaApartment)}
+#[cfg(windows)]
+fn init_winrt()->Option<MediaApartment> {try_init_winrt().ok()}
 
 #[cfg(windows)]
-pub(crate) fn diagnostic_sessions() -> Option<Vec<serde_json::Value>> {
+pub(crate) fn diagnostic_sessions() -> Result<Vec<serde_json::Value>, MediaQueryError> {
     use windows::Media::{
         Control::{GlobalSystemMediaTransportControlsSessionManager as Manager,
             GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status},
         MediaPlaybackType as Kind,
     };
-    let _apartment = init_winrt();
-    let manager = media_result(Manager::RequestAsync)?;
-    let sessions = manager.GetSessions().ok()?;
-    Some(sessions.into_iter().map(|session| {
+    let _apartment = try_init_winrt().map_err(|error| MediaQueryError::windows("CoIncrementMTAUsage", error))?;
+    let manager = media_result_in(&crate::resources::ASYNC, Manager::RequestAsync)
+        .map_err(|error| error.in_operation("RequestAsync"))?;
+    let sessions = manager.GetSessions().map_err(|error| MediaQueryError::windows("GetSessions", error))?;
+    let count = sessions.Size().map_err(|error| MediaQueryError::windows("GetSessions.Size", error))?;
+    (0..count).map(|index| {
+        let session = sessions.GetAt(index).map_err(|error| MediaQueryError::windows("GetSessions.GetAt", error))?;
         let source = session.SourceAppUserModelId().ok().map(|id| id.to_string());
         let playback = session.GetPlaybackInfo().ok();
         let status = playback.as_ref().and_then(|info| info.PlaybackStatus().ok())
@@ -766,15 +815,20 @@ pub(crate) fn diagnostic_sessions() -> Option<Vec<serde_json::Value>> {
             });
         let duration = session.GetTimelineProperties().ok()
             .and_then(|timeline| timeline.EndTime().ok()).is_some_and(|end| end.Duration > 0);
-        let properties = media_result(|| session.TryGetMediaPropertiesAsync());
-        serde_json::json!({
+        let property_query = media_result_in(&crate::resources::ASYNC, || session.TryGetMediaPropertiesAsync());
+        let properties = property_query.as_ref().ok();
+        let mut row = serde_json::json!({
             "Source": source, "Status": status, "Type": kind, "HasDuration": duration,
-            "HasTitle": properties.as_ref().and_then(|p| p.Title().ok()).is_some_and(|s| !s.is_empty()),
-            "HasArtist": properties.as_ref().and_then(|p| p.Artist().ok()).is_some_and(|s| !s.is_empty()),
-            "HasAlbum": properties.as_ref().and_then(|p| p.AlbumTitle().ok()).is_some_and(|s| !s.is_empty()),
+            "HasTitle": properties.and_then(|p| p.Title().ok()).is_some_and(|s| !s.is_empty()),
+            "HasArtist": properties.and_then(|p| p.Artist().ok()).is_some_and(|s| !s.is_empty()),
+            "HasAlbum": properties.and_then(|p| p.AlbumTitle().ok()).is_some_and(|s| !s.is_empty()),
             "HasThumbnail": properties.is_some_and(|p| p.Thumbnail().is_ok()),
-        })
-    }).collect())
+        });
+        if let Err(error) = property_query {
+            row["PropertiesQueryError"] = error.in_operation("TryGetMediaPropertiesAsync").json();
+        }
+        Ok(row)
+    }).collect()
 }
 
 #[cfg(not(windows))]
@@ -1111,6 +1165,20 @@ mod tests {
         assert!(media_result::<bool>(||panic!("配额耗尽时不能创建 WinRT 请求")).is_none());drop(permits);
     }
     #[test]
+    #[cfg(windows)]
+    fn diagnostic_media_async_error_keeps_the_operation_and_hresult() {
+        use windows::core::{Error, HRESULT};
+        static TEST_LANE: crate::resources::Lane = crate::resources::Lane::new("test-media-query", 1);
+        let result = media_result_in::<bool>(&TEST_LANE, || Err(Error::from_hresult(HRESULT(0x80070005u32 as i32))));
+        assert_eq!(result.unwrap_err().in_operation("RequestAsync").json(), serde_json::json!({
+            "Stage": "RequestAsync.Start", "Kind": "WindowsError", "HRESULT": "0x80070005"
+        }));
+        let retry = media_result_in::<bool>(&TEST_LANE, || panic!("退避期间不能发起请求"));
+        assert_eq!(retry.unwrap_err().in_operation("RequestAsync").json(), serde_json::json!({
+            "Stage": "RequestAsync.Start", "Kind": "RetryBackoff"
+        }));
+    }
+    #[test]
     fn resource_reconnections_cannot_accumulate_blocked_artwork_workers(){
         let _serial=ARTWORK_TESTS.lock().unwrap_or_else(|e|e.into_inner());wait_lane_idle(&crate::resources::ARTWORK);
         use std::sync::{Condvar,atomic::{AtomicUsize,Ordering}};
@@ -1297,7 +1365,7 @@ mod tests {
 
     #[test]
     fn native_cover_survives_a_missing_system_thumbnail(){
-        let cover=Arc::new(eframe::egui::ColorImage::new([2,2],eframe::egui::Color32::BLUE));
+        let cover=Arc::new(eframe::egui::ColorImage::filled([2,2],eframe::egui::Color32::BLUE));
         let native=NowPlaying{source:"cloudmusic.exe".into(),title:"歌曲".into(),artist:"歌手".into(),playing:true,artwork:Some(cover.clone()),..Default::default()};
         let mut system=native.clone();system.artwork=None;
         assert!(Arc::ptr_eq(choose_media(Some(system),Some(native)).unwrap().artwork.as_ref().expect("系统封面缺失时应保留原生封面"),&cover));
@@ -1305,9 +1373,9 @@ mod tests {
 
     #[test]
     fn other_music_clients_keep_their_own_covers_when_netease_is_open(){
-        let cover=Arc::new(eframe::egui::ColorImage::new([2,2],eframe::egui::Color32::RED));
+        let cover=Arc::new(eframe::egui::ColorImage::filled([2,2],eframe::egui::Color32::RED));
         let native=NowPlaying{source:"cloudmusic.exe".into(),title:"网易云歌曲".into(),artist:"歌手".into(),playing:true,
-            artwork:Some(Arc::new(eframe::egui::ColorImage::new([2,2],eframe::egui::Color32::BLUE))),..Default::default()};
+            artwork:Some(Arc::new(eframe::egui::ColorImage::filled([2,2],eframe::egui::Color32::BLUE))),..Default::default()};
         for source in ["SodaMusic.exe","KuGou.exe","QQMusic.exe","Spotify.exe"]{
             let system=NowPlaying{source:source.into(),title:"当前歌曲".into(),artist:"歌手".into(),playing:true,artwork:Some(cover.clone()),..Default::default()};
             let selected=choose_media(Some(system.clone()),Some(native.clone())).unwrap();
@@ -1493,7 +1561,7 @@ mod tests {
         // 网页可能先提供占位图，随后才发布真实封面。
         let actual=cache.get("song".into(),||Some(cover_bytes(eframe::egui::Color32::BLUE))).unwrap();
         assert!(!Arc::ptr_eq(&temporary,&actual),"同一首歌的真实封面到达后必须替换占位图");
-        assert_eq!(actual.pixels[0],eframe::egui::Color32::BLUE);
+        assert_eq!(actual.pixels()[0],eframe::egui::Color32::BLUE);
     }
 
     #[test]
@@ -1503,8 +1571,8 @@ mod tests {
             let mut bytes=std::io::Cursor::new(Vec::new());
             original.write_to(&mut bytes,format).unwrap();
             let decoded=decode_artwork(bytes.get_ref()).unwrap();
-            assert_eq!(decoded.size,[256,128]);
-            assert!(decoded.pixels.iter().all(|p|p.a()==255));
+            assert_eq!(decoded.size(),[256,128]);
+            assert!(decoded.pixels().iter().all(|p|p.a()==255));
         }
         assert!(decode_artwork(b"invalid image").is_none());
     }
@@ -1762,7 +1830,7 @@ mod tests {
         assert!(next.playing && after>before+2.0,"播放进度没有推进：{before:.2} -> {after:.2}");
         let cover=next.artwork.expect("播放中封面消失");
         println!("客户端={} 歌曲={} 歌手={} 封面={}x{} 歌词={}行 进度={before:.2}->{after:.2} 歌词行={:?}->{:?}",
-            first.source,first.title,first.artist,cover.size[0],cover.size[1],lyrics.lines.len(),lyrics.index_at(before as f32),lyrics.index_at(after as f32));
+            first.source,first.title,first.artist,cover.size()[0],cover.size()[1],lyrics.lines.len(),lyrics.index_at(before as f32),lyrics.index_at(after as f32));
     }
 
     #[cfg(windows)]
@@ -1806,10 +1874,10 @@ mod tests {
         };
         println!("当前媒体：{} / {}；来源 {}；类型 {:?}",np.title,np.artist,np.source,np.kind());
         let cover=np.artwork.expect("当前媒体会话没有可读封面");
-        println!("系统封面尺寸：{}×{}",cover.size[0],cover.size[1]);
+        println!("系统封面尺寸：{}×{}",cover.size()[0],cover.size()[1]);
         if let Ok(path)=std::env::var("DAOZAI_ARTWORK_PROBE") {
-            let pixels:Vec<u8>=cover.pixels.iter().flat_map(|p|p.to_srgba_unmultiplied()).collect();
-            image::save_buffer(path,&pixels,cover.size[0] as u32,cover.size[1] as u32,image::ColorType::Rgba8).unwrap();
+            let pixels:Vec<u8>=cover.pixels().iter().flat_map(|p|p.to_srgba_unmultiplied()).collect();
+            image::save_buffer(path,&pixels,cover.size()[0] as u32,cover.size()[1] as u32,image::ColorType::Rgba8).unwrap();
         }
     }
 }

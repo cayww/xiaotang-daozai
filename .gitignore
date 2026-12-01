@@ -15,3 +15,11 @@
 Thumbs.db
 /编译并测试-Claude.cmd
 /编译测试版-Claude.cmd
+
+# 本地验证与构建产物（不进 PR）
+/target-*/
+/merge-work/
+/vendor/halo-rust/
+/vendor/halo-rust/target/
+*.zip
+/.build-cache/
