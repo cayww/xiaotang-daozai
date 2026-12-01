@@ -764,6 +764,30 @@ impl Window {
         Some(Self { hwnd, capture_exclusion: capture::Exclusion::default(), crop, layering, region: (i32::MIN, 0, 0, 0), expanded: false, hook, page_wheel_hook:None, browser_state:(None,PollClock::default()), drag_capture:DragCapture::default(), glass:None, backdrop:None, blur:false, blur_unavailable:false, opaque_surface, outline:ShapeAlpha::default() })
     }
 
+    #[cfg(all(windows, feature = "d3d11-glass"))]
+    pub fn new_raw(hwnd: windows::Win32::Foundation::HWND, egui_ctx: egui::Context) -> Option<Self> {
+        let hook = unsafe {
+            apply_style(hwnd, false, false);
+            let _ = enable_alpha_composition(hwnd);
+            let _ = SetWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID, 0);
+            SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None,
+                Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT)
+        };
+        if !hook.is_invalid() { FG_CONTEXT.set(Some(egui_ctx.clone())); }
+        // D3D11/DComp 有逐像素 alpha，不需要轮廓裁剪兜底。
+        let opaque_surface = false;
+        let crop = Crop { supported: false, gl: None, ..Default::default() };
+        watch_drag(hwnd, egui_ctx, Arc::new(Mutex::new(PointerWake::default())));
+        Some(Self {
+            hwnd, capture_exclusion: capture::Exclusion::default(), crop,
+            layering: Layering::Pending, region: (i32::MIN, 0, 0, 0), expanded: false,
+            hook, page_wheel_hook: None, browser_state: (None, PollClock::default()),
+            drag_capture: DragCapture::default(), glass: None, backdrop: None,
+            blur: false, blur_unavailable: false, opaque_surface,
+            outline: ShapeAlpha::default(),
+        })
+    }
+
     /// 使用目标屏幕的物理坐标定位，并在缩放、岛体大小、水平位置或屏幕连接变化后重新校正。
     /// `scale` 是主窗口的实际像素比（系统 DPI × 岛体大小），画布按它同步调整物理尺寸。
     /// `shift` 是 OLED 像素偏移的位移（物理像素），按当前停靠画面的屏幕余量收窄后叠加。

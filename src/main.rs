@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 mod diagnostics;
 mod graphics;
+#[cfg(all(windows, feature = "d3d11-glass"))]
+mod winit_runner;
 
 struct Shell {
     app: App,
@@ -441,6 +443,181 @@ impl Shell {
         }
     }
 
+    #[cfg(all(windows, feature = "d3d11-glass", not(feature = "sdk-material")))]
+    fn new_d3d11(ctx: &egui::Context, hwnd: windows::Win32::Foundation::HWND) -> Self {
+        let running_compat=false;
+        daozai::renderer::set_compat_dx12(false);
+        diagnostics::startup("加载本地配置");
+        let mut app = App::new(&ctx.clone(), Options::default());
+        #[cfg(all(windows, feature = "sdk-material"))]
+        let material_debug = daozai::material::debug_requested();
+        app.render_compat_running=running_compat;
+        #[cfg(feature="record")] let quota_demo=std::env::var("DAOZAI_QUOTA_DEMO").is_ok();
+        #[cfg(not(feature="record"))] let quota_demo=false;
+        diagnostics::startup("迁移配置");
+        if !quota_demo{app.migrate_merged_switches();}
+        diagnostics::startup("启动剪贴板记录");
+        if std::env::args().any(|arg|arg=="--settings"){app.open_settings();}
+        if std::env::args().any(|arg|arg=="--calendar"){app.open_calendar(None);}
+        #[cfg(feature="record")]
+        if std::env::var("DAOZAI_MAIL_DEMO").is_ok(){app.mail_demo();}
+        #[cfg(feature="record")]
+        if std::env::var("DAOZAI_CAL_DEMO").is_ok(){app.calendar_demo();}
+        #[cfg(feature="record")]
+        if let Ok(mode)=std::env::var("DAOZAI_QUOTA_DEMO"){app.quota_demo(&mode);}
+        diagnostics::startup("初始化媒体和托盘");
+        let media = smtc::shared();
+        let media_enabled=smtc::spawn_poller(media.clone(),ctx.clone().clone());
+        media_enabled.store(app.settings.visible_pages[0],std::sync::atomic::Ordering::Relaxed);
+        #[cfg(windows)]
+        let tray = if profiling_island(){None}else{app.start_tray(daozai::tray::State {
+            pet: app.settings.pet,
+            minimal: app.settings.minimal,
+        })};
+        diagnostics::startup("初始化通知监听");
+        #[cfg(windows)]
+        app.start_plugin_notices(&ctx.clone());
+        #[cfg(windows)]
+        let incoming=if app.settings.read_notifications {match daozai::system::connect_with_settings(ctx.clone().clone(),&app.settings){Ok(rx)=>Some(rx),Err(e)=>{app.listener_status=daozai::tr!("Windows 无法读取通知：{}", "Could not read Windows notifications: {}";e.code());None}}}else{None};
+        // 音频、网络与输入法查询由后台完成，避免首帧等待系统服务。
+        diagnostics::startup("创建后台采样与窗口");
+        let initial_input=None;
+        #[cfg(windows)] let system_state=daozai::system::Snapshot::default();
+        #[cfg(windows)] let system_rx=daozai::system::observe(ctx.clone().clone(),system_state.clone(),initial_input);
+        // 岛体大小只作用于主窗口，在首帧之前生效，避免启动时先按 100% 闪一下。
+        #[cfg(windows)]
+        let native = {
+            let mut window = daozai::native::Window::new_raw(hwnd, ctx.clone());
+            #[cfg(feature = "sdk-material")]
+            let material_window = window.as_ref().and_then(daozai::native::Window::material_window).is_some();
+            #[cfg(not(feature = "sdk-material"))]
+            let material_window = false;
+            if !material_window {
+                if app.settings.exclude_from_capture {
+                    app.capture_exclusion_request = Some(true);
+                }
+                Self::sync_capture_exclusion(&mut app, window.as_mut());
+            }
+            window
+        };
+        #[cfg(all(windows, feature = "sdk-material"))]
+        if let Some(error) = daozai::material::take_startup_failure() {
+            #[cfg(feature = "sdk-js")]
+            if !material_debug {
+                persist_material_failure(&mut app);
+            }
+            app.alert("材质加载失败", error, 0, false);
+        } else if daozai::material::falling_back() {
+            app.say(daozai::tr!("材质加载失败，已恢复普通绘制", "Material failed to load. Standard rendering restored."));
+        } else {
+            #[cfg(feature = "sdk-js")]
+            if !material_debug
+                && app.settings.render_compat
+                && app.material_spec().is_some()
+                && native.as_ref().and_then(daozai::native::Window::material_window).is_none()
+            {
+                let error = daozai::tr!("无法使用 Direct3D 12 透明交换链，已恢复普通绘制", "Direct3D 12 transparency is unavailable. Standard rendering restored.");
+                daozai::material::Runtime::report_failure(error);
+                persist_material_failure(&mut app);
+                app.alert("材质加载失败", error, 0, false);
+            }
+        }
+        #[cfg(all(windows, feature = "sdk-material"))]
+        let material = native.as_ref()
+            .filter(|window| material_debug && window.material_window().is_some())
+            .zip(cc.wgpu_render_state.as_ref())
+            .and_then(|(_, state)| {
+                match daozai::material::Runtime::debug(state) {
+                    Ok(runtime) => Some(runtime),
+                    Err(error) => {
+                        disable_material(&mut app, &ctx.clone(), error, false);
+                        None
+                    }
+                }
+            });
+        #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
+        let material_requested_id = app.material_spec().map(|spec| spec.id.to_owned());
+        Self {
+            app,
+            t0: Instant::now(),
+            #[cfg(windows)]
+            frame_at: Instant::now(),
+            #[cfg(windows)]
+            readback_at: None,
+            #[cfg(windows)]
+            compat_shot: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(windows)]
+            was_interactive_transition: false,
+            #[cfg(windows)]
+            layered_capture_bounds: egui::Rect::NOTHING,
+            media,
+            seek_rx: None,
+            media_control:None,
+            music_volume_rx:None,
+            _resource_monitor:daozai::resources::Monitor::start(daozai::model::config_dir().join("diagnostics")),
+            resource_at:PollClock::default(),
+            #[cfg(windows)]
+            renderer_watch:RendererWatch::new(),
+            guard_notified:false,
+            media_enabled,
+            media_fast_until: None,
+            placed: false,
+            placement_at: PollClock::default(),
+            placement_scale: 0.0,
+            #[cfg(windows)] placed_bounds:None,
+            #[cfg(windows)] horizontal_width:app::WIN_W,
+            placement_key: (String::new(), 0, daozai::model::Dock::Top, true, (0, 0)),
+            #[cfg(windows)]
+            oled_shift: (0, 0),
+            win_x: 0.0,
+            sys: (None, false, PollClock::default()),
+            #[cfg(windows)]
+            system_state,
+            #[cfg(windows)] system_ready:false,
+            #[cfg(windows)] system_rx,
+            fullscreen:None,
+            input_state:daozai::input::Monitor::new(initial_input),
+            #[cfg(windows)] input_keys:daozai::input::Shortcuts::start(),
+            #[cfg(windows)] incoming,
+            #[cfg(windows)] messengers:Default::default(),
+            #[cfg(windows)] unread_at:PollClock::default(),
+            #[cfg(windows)] opening_messenger:None,
+            #[cfg(windows)] tray_opening:None,
+            #[cfg(windows)] hidden:false,
+            #[cfg(windows)] backdrop:None,
+            #[cfg(windows)]
+            native,
+            #[cfg(all(windows, feature = "sdk-material"))]
+            material,
+            #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
+            material_debug,
+            #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
+            material_requested_id,
+            #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
+            material_source: None,
+            #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
+            material_failed: false,
+            #[cfg(windows)]
+            tray,
+            #[cfg(windows)]
+            autostart: Default::default(),
+            #[cfg(windows)]
+            bt_rx: None,
+            bt: Vec::new(),
+            bt_ready: false,
+            #[cfg(windows)]
+            receiver_rx: None,
+            receivers: Vec::new(),
+            volume_quiet: PollClock::default(),
+            mail: None,
+            mail_sig: None,
+            cal: None,
+            cal_sig: None,
+            clipboard_watch: None,
+            quota: daozai::quota::Service::start(), quota_sig: None, quota_at: PollClock::default(),
+        }
+    }
+
     #[cfg(windows)]
     fn poll_tray(&mut self) {
         use daozai::tray::{self, Event};
@@ -621,6 +798,15 @@ impl eframe::App for Shell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+
+
+}
+
+impl Shell {
+    #[cfg(all(windows, feature = "d3d11-glass"))]
+    fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx_owned = ui.ctx().clone();
         let ctx = &ctx_owned;
         let update_start=Instant::now();
@@ -1317,6 +1503,7 @@ impl eframe::App for Shell {
     }
 }
 
+
 // ---------------- 额度线程对齐 ----------------
 
 /// 额度线程只关心总开关和账号身份；别名、置顶只影响显示，改了不重新查询。
@@ -1724,6 +1911,8 @@ fn run() -> eframe::Result<()> {
     #[cfg(windows)]
     if !profiling_island(){std::thread::spawn(daozai::record_install_size);}
     diagnostics::startup("初始化图形窗口");
+    #[cfg(all(windows, feature = "d3d11-glass"))]
+    return winit_runner::run(false).map_err(|e| eframe::Error::AppCreation(Box::new(std::io::Error::other(e.to_string()))));
     let viewport = egui::ViewportBuilder::default()
         .with_title("岛仔").with_icon(daozai::theme::app_icon())
         .with_inner_size([app::CANVAS_W, app::WIN_H])

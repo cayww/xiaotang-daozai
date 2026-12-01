@@ -137,7 +137,7 @@ impl DaozaiApp {
                 if let Some(sh) = self.shell.as_mut() {
                     // native::Window 的 subclass / event hook / 拖放监听都按旧 HWND 注册，
                     // 换窗口后必须重绑定；Drop 会摘掉旧 hook。
-                    sh.native = daozai::native::Window::new(hwnd, ctx.clone());
+                    sh.native = daozai::native::Window::new_raw(hwnd, ctx.clone());
                     sh.placed = false; // 新窗口要重新按目标屏幕定位
                 }
                 self.clear_viewport_state();
@@ -209,7 +209,7 @@ impl DaozaiApp {
             .unwrap_or(1.0);
         let ppp = w.scale_factor() as f32 * scale;
         let liquid = self.shell.as_ref()
-            .is_some_and(|s| s.app.settings.skin == daozai::model::Skin::Liquid);
+            .is_some_and(|s| s.app.settings.skin.is_glass());
         let dock = self.shell.as_ref()
             .map(|s| s.app.settings.dock)
             .unwrap_or(daozai::model::Dock::Top);
@@ -416,12 +416,9 @@ impl ApplicationHandler<Wakeup> for DaozaiApp {
 
         // Shell 承载全部 app 状态与后台服务：suspend 时保留，resume 只重建窗口绑定。
         if self.shell.is_none() {
-            self.shell = Some(Shell::new(ctx.clone(), hwnd, daozai::app::Options {
-                liquid_prefer_dgpu_boot: self.prefer_dgpu,
-                ..Default::default()
-            }));
+            self.shell = Some(Shell::new_d3d11(&ctx, hwnd));
         } else if let Some(sh) = self.shell.as_mut() {
-            sh.native = daozai::native::Window::new(hwnd, ctx.clone());
+            sh.native = daozai::native::Window::new_raw(hwnd, ctx.clone());
             sh.placed = false;
         }
         // 旧子窗口的 PlainWindow 绑在已销毁的 device 上，必须整体重来。
