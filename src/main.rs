@@ -805,7 +805,6 @@ impl eframe::App for Shell {
 }
 
 impl Shell {
-    #[cfg(all(windows, feature = "d3d11-glass"))]
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx_owned = ui.ctx().clone();
         let ctx = &ctx_owned;
