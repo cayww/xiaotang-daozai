@@ -237,7 +237,7 @@ impl DaozaiApp {
         let stats: FrameStats = {
             let rt = self.runtime.as_mut().unwrap();
             let sh = self.shell.as_mut().unwrap();
-            rt.render(window, origin, &params, input, scale, |_ctx, ui| sh.draw(ui.ctx()))
+            rt.render(window, origin, &params, input, scale, |_ctx, ui| sh.draw(ui.ctx(), None))
         };
         if stats.device_lost {
             // 设备已重置：这一帧的 viewport output 全部作废，交给事件方法末尾重建。
