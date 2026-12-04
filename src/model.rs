@@ -168,18 +168,24 @@ pub enum Skin {
     GlassLight,
     GlassDark,
     Fluid,
+    #[cfg(feature="d3d11-glass")]
+    /// 使用 D3D11 自绘栈的液态玻璃外观（可选 feature）。
+    Liquid,
 }
 
 impl Skin {
+    #[cfg(not(feature="d3d11-glass"))]
     pub const ALL: [Skin; 5] = [Skin::Classic, Skin::Cream, Skin::GlassLight, Skin::GlassDark, Skin::Fluid];
+    #[cfg(feature="d3d11-glass")]
+    pub const ALL: [Skin; 6] = [Skin::Classic, Skin::Cream, Skin::GlassLight, Skin::GlassDark, Skin::Fluid, Skin::Liquid];
     pub fn key(self) -> &'static str {
-        match self { Self::Classic => "classic", Self::Fluid => "fluid", Self::Cream => "cream", Self::GlassLight => "glass_light", Self::GlassDark => "glass" }
+        match self { Self::Classic => "classic", Self::Fluid => "fluid", Self::Cream => "cream", Self::GlassLight => "glass_light", Self::GlassDark => "glass", #[cfg(feature="d3d11-glass")] Self::Liquid => "liquid" }
     }
     pub fn parse(value: &str) -> Self {
-        match value { "fluid" => Self::Fluid, "cream" => Self::Cream, "glass_light" => Self::GlassLight, "glass" | "glass_dark" => Self::GlassDark, _ => Self::Classic }
+        match value { "fluid" => Self::Fluid, "cream" => Self::Cream, "glass_light" => Self::GlassLight, "glass" | "glass_dark" => Self::GlassDark, #[cfg(feature="d3d11-glass")] "liquid" => Self::Liquid, _ => Self::Classic }
     }
     pub fn label(self) -> &'static str {
-        match self { Self::Classic => crate::tr!("经典", "Classic"), Self::Fluid => crate::tr!("悬浮云", "Floating Cloud"), Self::Cream => crate::tr!("奶油", "Cream"), Self::GlassLight => crate::tr!("毛玻璃·浅", "Frosted Light"), Self::GlassDark => crate::tr!("毛玻璃·深", "Frosted Dark") }
+        match self { Self::Classic => crate::tr!("经典", "Classic"), Self::Fluid => crate::tr!("悬浮云", "Floating Cloud"), Self::Cream => crate::tr!("奶油", "Cream"), Self::GlassLight => crate::tr!("毛玻璃·浅", "Frosted Light"), Self::GlassDark => crate::tr!("毛玻璃·深", "Frosted Dark"), #[cfg(feature="d3d11-glass")] Self::Liquid => crate::tr!("液态玻璃（D3D11）", "Liquid Glass (D3D11)") }
     }
     pub fn description(self) -> &'static str {
         match self {
@@ -188,9 +194,15 @@ impl Skin {
             Self::Cream => crate::tr!("暖白底色配深棕文字和橙色强调，柔和明亮。", "Warm white with dark brown text and orange accents."),
             Self::GlassLight => crate::tr!("浅色磨砂玻璃，透出身后桌面的颜色，文字为深色；按背景明暗自动调整，保证清晰。", "Light frosted glass with dark text that adapts to the background."),
             Self::GlassDark => crate::tr!("深色磨砂玻璃，透出身后桌面的颜色，文字为白色；按背景明暗自动调整，保证清晰。", "Dark frosted glass with light text that adapts to the background."),
+            #[cfg(feature="d3d11-glass")]
+            Self::Liquid => crate::tr!("使用 D3D11 自绘栈的液态玻璃：真实折射、色散与控件透镜。", "Liquid glass rendered by the optional D3D11 backend, with refraction and lens effects."),
         }
     }
-    pub fn is_glass(self) -> bool { matches!(self, Self::GlassLight | Self::GlassDark) }
+    pub fn is_glass(self) -> bool {
+        #[cfg(feature="d3d11-glass")]
+        if matches!(self, Self::Liquid) { return true; }
+        matches!(self, Self::GlassLight | Self::GlassDark)
+    }
 }
 
 /// 岛体形状：贴着屏幕顶边的刘海，或悬浮在顶边下方的胶囊。

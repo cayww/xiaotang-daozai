@@ -17,6 +17,7 @@ use crate::shape;
 use crate::smtc::{NowPlaying, Transport};
 use crate::theme::{self, size, W};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -56,6 +57,33 @@ pub const BAR_H_MIN: f32 = 4.5;
 pub const FLARE: f32 = 17.6; // 顶部外翻肩宽
 pub const FLARE_H: f32 = 16.0; // 外翻收敛高度
 pub const RAD: f32 = 33.0; // 底部圆角
+
+// D3D11 自绘循环不会替 egui 执行 PlatformOutput::commands 里的 OpenUrl，
+// egui_winit 只处理光标/剪贴板。这里摘出网址交给外壳打开。
+thread_local! {
+    static OPEN_URL_QUEUE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn drain_open_url_commands(commands: &mut Vec<egui::OutputCommand>) -> Vec<String> {
+    let mut urls = Vec::new();
+    commands.retain(|command| match command {
+        egui::OutputCommand::OpenUrl(open) => {
+            urls.push(open.url.clone());
+            false
+        }
+        _ => true,
+    });
+    urls
+}
+
+pub fn queue_open_url(url: String) {
+    OPEN_URL_QUEUE.with(|queue| queue.borrow_mut().push(url));
+}
+
+pub fn take_open_urls() -> Vec<String> {
+    OPEN_URL_QUEUE.with(|queue| std::mem::take(&mut *queue.borrow_mut()))
+}
+
 pub const WIN_W: f32 = 640.0; // 窗口（透明画布）
 pub const CANVAS_W: f32 = WIN_W + 320.0; // 保留右侧通知及阴影的完整空间，原岛仍按 WIN_W 定位。
 pub const WIN_H: f32 = 378.0 + PAGE_SHORTCUT_ROW_H; // 性能页展开 360 高，再留出投影
@@ -3656,7 +3684,9 @@ impl App {
     pub(crate) fn skin_palette(&self)->Option<crate::skin_paint::Palette> {
         #[cfg(feature="sdk-js")]
         if let Some(skin)=self.plugins.active_skin() {return Some(skin.palette);}
-        match self.settings.skin {model::Skin::Cream=>Some(crate::skin_paint::CREAM),model::Skin::GlassLight=>Some(crate::skin_paint::GLASS_LIGHT),model::Skin::GlassDark=>Some(crate::skin_paint::GLASS_DARK),model::Skin::Classic|model::Skin::Fluid=>None}
+        match self.settings.skin {model::Skin::Cream=>Some(crate::skin_paint::CREAM),model::Skin::GlassLight=>Some(crate::skin_paint::GLASS_LIGHT),model::Skin::GlassDark=>Some(crate::skin_paint::GLASS_DARK),model::Skin::Classic|model::Skin::Fluid=>None,
+            #[cfg(feature="d3d11-glass")]
+            model::Skin::Liquid=>None,}
     }
 
     /// 设置页预览用的岛体底色：没有真实模糊，毛玻璃按较实的玻璃表现。
@@ -3682,6 +3712,8 @@ impl App {
             model::Skin::Cream=>{let [r,g,b]=crate::skin_paint::CREAM.paper;Color32::from_rgb(r,g,b)}
             model::Skin::Classic=>Color32::BLACK,
             model::Skin::Fluid=>self.fluid.compose(0.5,0.5,1.0,1.0,0.0),
+            #[cfg(feature="d3d11-glass")]
+            model::Skin::Liquid=>Color32::TRANSPARENT,
         }
     }
 

@@ -53,6 +53,14 @@ mod task_picker;
 pub mod model;
 pub mod locale;
 pub mod renderer;
+#[cfg(all(windows, feature = "d3d11-glass"))]
+pub mod d3d11;
+#[cfg(all(windows, feature = "d3d11-glass"))]
+pub mod gpu_glass;
+#[cfg(all(windows, feature = "d3d11-glass"))]
+pub mod wgc;
+#[cfg(all(windows, feature = "d3d11-glass"))]
+pub mod wallpaper;
 #[cfg(all(windows, feature = "sdk-material"))]
 pub mod material;
 pub mod otp;

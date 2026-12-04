@@ -37,6 +37,14 @@ sdk-material = [
   "windows/Win32_System_WinRT_Direct3D11", "windows/Win32_System_WinRT_Graphics_Capture",
 ]
 sdk-wasm = ["dep:wasmi"]
+# 可选 D3D11 自绘液态玻璃后端：默认关闭，与上游 wgpu/D3D12 路径平级。
+d3d11-glass = [
+  "dep:egui", "dep:egui-winit", "dep:winit",
+  "windows/Graphics_Capture", "windows/Graphics_DirectX", "windows/Graphics_DirectX_Direct3D11",
+  "windows/Win32_Graphics_Direct3D", "windows/Win32_Graphics_Direct3D11",
+  "windows/Win32_Graphics_Dxgi", "windows/Win32_Graphics_Dxgi_Common",
+  "windows/Win32_System_WinRT_Direct3D11", "windows/Win32_System_WinRT_Graphics_Capture",
+]
 
 [patch.crates-io]
 imap = { path = "vendor/imap" }
@@ -50,8 +58,11 @@ ureq = { path = "vendor/ureq" }
 
 [dependencies]
 ab_glyph = { version = "0.2", optional = true }
+ahash = "0.8"
 eframe = { version = "0.31", default-features = false, features = ["glow", "wgpu", "default_fonts"] }
+egui = { version = "0.31", default-features = false, optional = true }
 egui_extras = { version = "0.31", default-features = false, features = ["svg", "image"] }
+log = "0.4"
 svgtypes = "0.13"
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
 serde = { version = "1", features = ["derive"] }
@@ -80,6 +91,8 @@ wasmi = { version = "=0.46.0", optional = true, default-features = false, featur
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
 
 [target.'cfg(windows)'.dependencies]
+egui-winit = { version = "0.31", default-features = false, optional = true }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"], optional = true }
 bytemuck = { version = "1", features = ["derive"], optional = true }
 pollster = { version = "0.4", optional = true }
 zip = { version = "9.7", default-features = false, features = ["deflate-flate2"] }

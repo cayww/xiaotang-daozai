@@ -722,6 +722,47 @@ impl Window {
         }
     }
 
+    /// D3D11 自绘栈使用已有 HWND 创建原生窗口绑定；不走 eframe 的 wgpu/gl 上下文。
+    #[cfg(all(windows, feature = "d3d11-glass"))]
+    pub fn new_hwnd(hwnd: HWND, ctx: eframe::egui::Context) -> Option<Self> {
+        let hook = unsafe {
+            apply_style(hwnd, false, false);
+            let _ = enable_alpha_composition(hwnd);
+            let _ = SetWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID, 0);
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(on_foreground),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        if !hook.is_invalid() { FG_CONTEXT.set(Some(ctx.clone())); }
+        // D3D11 走 DirectComposition 透明交换链，不需要分层读回或OpenGL裁剪。
+        let crop = Crop { supported: false, ..Default::default() };
+        watch_drag(hwnd, ctx.clone(), Arc::clone(&crop.drag_wake));
+        Some(Self {
+            hwnd,
+            capture_exclusion: capture::Exclusion::default(),
+            crop,
+            layering: Layering::Unavailable,
+            region: (i32::MIN, 0, 0, 0),
+            expanded: false,
+            hook,
+            page_wheel_hook: None,
+            browser_state: (None, PollClock::default()),
+            drag_capture: DragCapture::default(),
+            glass: None,
+            backdrop: None,
+            blur: false,
+            blur_unavailable: false,
+            opaque_surface: false,
+            outline: ShapeAlpha::default(),
+        })
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>) -> Option<Self> {
         let RawWindowHandle::Win32(handle) = cc.window_handle().ok()?.as_raw() else { return None };
         let hwnd = HWND(handle.hwnd.get() as *mut _);
